@@ -573,6 +573,13 @@ def apply_commit_zip(full_sha, short_sha):
         for d in (ROOT, target_base):
             with contextlib.suppress(OSError):
                 (d / "COMMIT").write_text(full_sha + "\n", encoding="utf-8")
+        # Clear Phoenix media caches so updated banner/icon assets show immediately after restart
+        if os.name == "nt":
+            local_app = Path(os.environ.get("LOCALAPPDATA", ""))
+            for prog in ("DiscordDevelopment", "Discord", "DiscordCanary", "DiscordPTB"):
+                media_cache = local_app / prog / "phoenix" / "media"
+                if media_cache.is_dir():
+                    shutil.rmtree(media_cache, ignore_errors=True)
         _log("updated to commit %s", short_sha)
 
 
