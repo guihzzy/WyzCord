@@ -5,24 +5,28 @@ Write-Host ""
 Write-Host "  WyzCord Installer (github.com/guihzzy/WyzCord)" -ForegroundColor Magenta
 Write-Host "  ----------------------------------------------" -ForegroundColor DarkGray
 
-$work = Join-Path $env:TEMP "WyzCord-Setup"
-if (Test-Path $work) { Remove-Item -Recurse -Force $work }
-New-Item -ItemType Directory -Force -Path $work | Out-Null
+$baseDir = Join-Path $env:LOCALAPPDATA "wyzcord"
+$appDir  = Join-Path $baseDir "app"
+$instExe = Join-Path $baseDir "wyzcord-installer.exe"
+$tmpZip  = Join-Path $env:TEMP "wyzcord-windows.zip"
 
-$zip = Join-Path $work "WyzCord.zip"
-Write-Host "  [1/3] Baixando ultima versao do GitHub..." -ForegroundColor Cyan
+New-Item -ItemType Directory -Force -Path $appDir | Out-Null
 $ProgressPreference = "SilentlyContinue"
-Invoke-WebRequest -Uri "https://github.com/guihzzy/WyzCord/archive/refs/heads/main.zip" -OutFile $zip -UseBasicParsing
 
-Write-Host "  [2/3] Extraindo arquivos..." -ForegroundColor Cyan
-Expand-Archive -Path $zip -DestinationPath $work -Force
-$repoDir = Join-Path $work "WyzCord-main"
+$releaseBase = "https://github.com/guihzzy/WyzCord/releases/latest/download"
 
-$destRepo = Join-Path $env:USERPROFILE "Documents\WyzCord"
-if (-not (Test-Path $destRepo)) { New-Item -ItemType Directory -Force -Path $destRepo | Out-Null }
-Copy-Item -Recurse -Force "$repoDir\*" $destRepo
+Write-Host "  [1/3] Baixando WyzCord (binarios)..." -ForegroundColor Cyan
+Invoke-WebRequest -Uri "$releaseBase/wyzcord-windows.zip" -OutFile $tmpZip -UseBasicParsing
 
-Write-Host "  [3/3] Pronto! Arquivos salvos em: $destRepo" -ForegroundColor Green
-Write-Host "  Se o wyzcord-installer.exe ja estiver compilado em dist\, abra-o para selecionar Dev / Stable / Canary / PTB." -ForegroundColor Gray
-Write-Host "  Ou compile com: cd `"$destRepo\installer-rs`" ; cargo build --release" -ForegroundColor DarkGray
+Write-Host "  [2/3] Extraindo para $appDir..." -ForegroundColor Cyan
+Get-Process | Where-Object { $_.ProcessName -like "*wyzcord*" } | Stop-Process -Force -ErrorAction SilentlyContinue
+Start-Sleep -Milliseconds 500
+Expand-Archive -Path $tmpZip -DestinationPath $appDir -Force
+Remove-Item $tmpZip -Force -ErrorAction SilentlyContinue
+
+Write-Host "  [3/3] Baixando e abrindo wyzcord-installer.exe..." -ForegroundColor Cyan
+Invoke-WebRequest -Uri "$releaseBase/wyzcord-installer.exe" -OutFile $instExe -UseBasicParsing
+
+Write-Host "  Pronto! Abrindo o WyzCord Installer..." -ForegroundColor Green
 Write-Host ""
+Start-Process -FilePath $instExe

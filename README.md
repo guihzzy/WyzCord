@@ -23,7 +23,7 @@
 
 ---
 
-### [🚀 BAIXAR ÚLTIMA VERSÃO ](https://github.com/guihzzy/WyzCord)
+### [🚀 BAIXAR ÚLTIMA VERSÃO ](https://github.com/guihzzy/WyzCord/releases/latest)
 
 <sub>Instalador nativo em Rust • Auto-update integrado • Suporte a Dev, Stable, Canary e PTB</sub>
 
@@ -66,12 +66,12 @@ Os plugins e ferramentas são organizados em categorias intuitivas direto em **C
 
 ## 🚀 Como Começar
 
-1.  **Download:** Baixe o projeto ou execute o comando rápido no PowerShell:
+1.  **Instalação em 1 clique (PowerShell):** Cole o comando abaixo no PowerShell. Ele baixa os arquivos e já abre o **`wyzcord-installer.exe`** automaticamente:
     ```powershell
     irm https://raw.githubusercontent.com/guihzzy/WyzCord/main/install.ps1 | iex
     ```
-2.  **Instalador:** Abra o `wyzcord-installer.exe` (ou compile em `installer-rs` com `cargo build --release`).
-3.  **Canal:** Selecione **Development**, **Stable**, **Canary** ou **PTB** e clique em **Instalar** (se o canal ainda não tiver o Phoenix, clique em **Baixar Phoenix** no próprio instalador).
+2.  **Ou baixe direto:** Baixe o `wyzcord-installer.exe` e `wyzcord-windows.zip` na [página de releases](https://github.com/guihzzy/WyzCord/releases/latest).
+3.  **Canal:** No instalador, selecione **Development**, **Stable**, **Canary** ou **PTB** e clique em **Instalar** (se o canal ainda não tiver o Phoenix, clique em **Baixar Phoenix** no próprio instalador).
 4.  **Pronto:** Clique em **Abrir Discord** e ative seus plugins em **Configurações > WyzCord Settings**.
 
 <br>
