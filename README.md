@@ -1,12 +1,6 @@
 <div align="center">
     
 <img src="https://i.imgur.com/BE3IFlV.png" alt="WyzCord" width="800">
-    
-<br>
-
-### O Client Mod nativo, leve e completo para o Discord Phoenix.
-
-<br>
 
 [![Versão](https://img.shields.io/badge/VERS%C3%83O-0.2.8-E81D62?style=for-the-badge)](https://github.com/guihzzy/WyzCord)
 &nbsp;
@@ -16,7 +10,7 @@
 
 <br>
 
-**Personalize o Discord Phoenix com mais de 150 plugins, temas nativos, auto-update por commit e instalador próprio em Rust.**
+**O Client Mod nativo, leve e completo para o Discord Phoenix. Personalize o Discord Phoenix com mais de 150 plugins, temas nativos, auto-update por commit e instalador próprio em Rust.**
 
 > **Aviso (Fase BETA):** O WyzCord ainda está em fase **BETA** e em desenvolvimento ativo. Alguns recursos podem apresentar instabilidades ou parar de funcionar temporariamente após atualizações do Discord.
 
