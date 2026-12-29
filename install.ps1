@@ -19,8 +19,8 @@ Write-Host "  [1/3] Baixando WyzCord (binarios)..." -ForegroundColor Cyan
 Invoke-WebRequest -Uri "$releaseBase/wyzcord-windows.zip" -OutFile $tmpZip -UseBasicParsing
 
 Write-Host "  [2/3] Extraindo para $appDir..." -ForegroundColor Cyan
-Get-Process | Where-Object { $_.ProcessName -like "*wyzcord*" } | Stop-Process -Force -ErrorAction SilentlyContinue
-Start-Sleep -Milliseconds 500
+Get-Process | Where-Object { $_.ProcessName -like "*Discord*" -or $_.ProcessName -like "*wyzcord*" } | Stop-Process -Force -ErrorAction SilentlyContinue
+Start-Sleep -Milliseconds 1200
 Expand-Archive -Path $tmpZip -DestinationPath $appDir -Force
 Remove-Item $tmpZip -Force -ErrorAction SilentlyContinue
 

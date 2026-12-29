@@ -359,10 +359,41 @@ pub fn install_branch(branch: Branch, tx: Sender<WorkerEvent>) {
                 .join("boot-state");
             let _ = fs::remove_file(boot_state);
 
-            Ok(format!("WyzCord instalado no {}!", branch.label()))
+            // Launch Discord with WyzCord automatically and verify proxy + Discord started
+            let _ = tx.send(WorkerEvent::Status(format!(
+                "Abrindo {} com WyzCord...",
+                branch.label()
+            )));
+            Command::new(&wyz_exe)
+                .env("WYZCORD_DISCORD", branch.key())
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn()
+                .map_err(|e| format!("Injetado, mas falhou ao abrir wyzcord.exe: {e}"))?;
+
+            thread::sleep(Duration::from_secs(4));
+            let proxy_up = is_process_running("wyzcord-proxy.exe");
+            let _ = tx.send(WorkerEvent::Log(format!(
+                "wyzcord-proxy.exe ativo: {}",
+                if proxy_up { "sim" } else { "aguardando..." }
+            )));
+
+            Ok(format!("WyzCord instalado e aberto no {}!", branch.label()))
         })();
         let _ = tx.send(WorkerEvent::Done(res));
     });
+}
+
+fn is_process_running(image: &str) -> bool {
+    Command::new("tasklist")
+        .args(["/FI", &format!("IMAGENAME eq {image}"), "/NH"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .to_lowercase()
+                .contains(&image.to_lowercase())
+        })
+        .unwrap_or(false)
 }
 
 pub fn uninstall_branch(branch: Branch, tx: Sender<WorkerEvent>) {
