@@ -1,11 +1,7 @@
 <div align="center">
-
 <img src="https://i.imgur.com/BE3IFlV.png" alt="WyzCord" width="800">
-
 <br>
-
 ### O Client Mod nativo, leve e completo para o Discord Phoenix.
-
 <br>
 
 [![Versão](https://img.shields.io/badge/VERS%C3%83O-0.2.8-E81D62?style=for-the-badge)](https://github.com/guihzzy/WyzCord)
