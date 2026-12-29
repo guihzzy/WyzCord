@@ -91,3 +91,4 @@
 #include "../../plugins/view_icons/native.c"
 #include "../../plugins/voice_messages/native.c"
 #include "../../plugins/volume_booster/native.c"
+#include "../../plugins/whos_watching/native.c"
