@@ -229,26 +229,28 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn kill_processes(branch: Branch, tx: &Sender<WorkerEvent>) {
+fn kill_processes(_branch: Branch, tx: &Sender<WorkerEvent>) {
     let targets = [
-        format!("{}.exe", branch.program()),
-        "wyzcord.exe".to_string(),
-        "wyzcord-proxy.exe".to_string(),
-        "wyzcord-inject.exe".to_string(),
+        "Discord.exe",
+        "DiscordDevelopment.exe",
+        "DiscordCanary.exe",
+        "DiscordPTB.exe",
+        "wyzcord.exe",
+        "wyzcord-proxy.exe",
+        "wyzcord-inject.exe",
     ];
     for name in targets {
         let _ = Command::new("taskkill")
-            .args(["/F", "/T", "/IM", &name])
+            .args(["/F", "/T", "/IM", name])
             .creation_flags(CREATE_NO_WINDOW)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
     }
-    let _ = tx.send(WorkerEvent::Log(format!(
-        "Processos de {} e wyzcord encerrados.",
-        branch.label()
-    )));
-    thread::sleep(Duration::from_millis(1200));
+    let _ = tx.send(WorkerEvent::Log(
+        "Processos do Discord e wyzcord encerrados.".into(),
+    ));
+    thread::sleep(Duration::from_millis(1500));
 }
 
 pub fn install_branch(branch: Branch, tx: Sender<WorkerEvent>) {
