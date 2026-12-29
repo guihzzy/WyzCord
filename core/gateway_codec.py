@@ -6,7 +6,10 @@ import zlib
 try:
     from compression import zstd  # Python 3.14+
 except ImportError:  # pragma: no cover
-    zstd = None
+    try:
+        from backports import zstd
+    except ImportError:
+        zstd = None
 
 
 def supported(compress):
