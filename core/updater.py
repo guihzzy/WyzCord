@@ -37,6 +37,7 @@ BUNDLE = Path(getattr(sys, "_MEIPASS", ROOT))  # holds VERSION in a PyInstaller 
 
 DATA = paths.program_data_dir()
 UPDATE_DIR = DATA / "update"
+UPDATE_BAR = paths.config_dir() / "native-update-bar.txt"
 BLOCKED = UPDATE_DIR / "blocked.txt"  # the version whose setup Windows refused to start
 PENDING = UPDATE_DIR / "pending.json"  # Windows: {"version": "0.1.3", "installer": "..."}
 REPAIRED = UPDATE_DIR / "repaired.txt"  # the version whose setup ran again, see start_repair()
@@ -603,10 +604,16 @@ def _check(force, again=False):
         LAST_CHECK.write_text(json.dumps({"at": int(_checked_at), "latest": full_sha}))
     if local_sha and (full_sha.startswith(local_sha) or local_sha.startswith(full_sha)):
         clear_interrupted()
+        with contextlib.suppress(OSError):
+            UPDATE_BAR.unlink(missing_ok=True)
         _set(state="current", latest=short_sha, error=None, checked=time.strftime("%H:%M"))
         return
     if not force:
         _set(state="available", latest=short_sha)
+        with contextlib.suppress(OSError):
+            UPDATE_BAR.parent.mkdir(parents=True, exist_ok=True)
+            bar_text = f"Nova atualização do WyzCord disponível ({short_sha}): {msg}"
+            UPDATE_BAR.write_text(f"{short_sha}\t{bar_text}\n", encoding="utf-8")
         told = DATA / "update-told"
         already = ""
         with contextlib.suppress(OSError):
@@ -632,6 +639,8 @@ def _check(force, again=False):
         _fail("Falha ao atualizar", f"Commit {short_sha} não foi aplicado", f"Erro ao atualizar para {short_sha}: {e}")
         return
     _set(state="ready", latest=short_sha)
+    with contextlib.suppress(OSError):
+        UPDATE_BAR.unlink(missing_ok=True)
     hooks["notify"](
         f"WyzCord atualizado ({short_sha}). Reinicie o Discord para aplicar.",
         ("Restart Discord", apply_from_notification),

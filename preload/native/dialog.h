@@ -438,6 +438,102 @@ static void dl_draw(struct ov_vec *v, void *window, void **cx) {
     covered = dl_now.serial;
 }
 
+static char ub_path[512];
+static char ub_sha[32], ub_text[256], ub_dismissed[32];
+static int ub_visible, ub_updating;
+static long long ub_next_poll;
+enum { UB_APPLY = 60, UB_CLOSE = 61 };
+
+static void ub_poll(void) {
+    long long now = wyzcord_now_ms();
+    if (now < ub_next_poll) return;
+    ub_next_poll = now + 2000;
+    if (!ub_path[0]) path_of(ub_path, sizeof ub_path, "native-update-bar.txt");
+    FILE *f = fopen(ub_path, "r");
+    if (!f) {
+        ub_visible = 0;
+        ub_updating = 0;
+        return;
+    }
+    char line[320];
+    int ok = fgets(line, sizeof line, f) != NULL;
+    fclose(f);
+    if (!ok) {
+        ub_visible = 0;
+        return;
+    }
+    size_t n = strlen(line);
+    while (n && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = 0;
+    char *tab = strchr(line, '\t');
+    if (!tab || tab == line) {
+        ub_visible = 0;
+        return;
+    }
+    *tab = 0;
+    if (!strcmp(line, ub_dismissed)) {
+        ub_visible = 0;
+        return;
+    }
+    if (strcmp(ub_sha, line)) {
+        snprintf(ub_sha, sizeof ub_sha, "%s", line);
+        ub_updating = 0;
+    }
+    snprintf(ub_text, sizeof ub_text, "%s", tab + 1);
+    ub_visible = 1;
+}
+
+static void ub_clicked(uint32_t action) {
+    if (action == UB_CLOSE) {
+        snprintf(ub_dismissed, sizeof ub_dismissed, "%s", ub_sha);
+        ub_visible = 0;
+        rd_redraw(DL_VIEW);
+        return;
+    }
+    if (action == UB_APPLY && !ub_updating) {
+        ub_updating = 1;
+        FILE *f = requests_open();
+        if (f) {
+            fprintf(f, "*apply_update\n");
+            fclose(f);
+        }
+        rd_redraw(DL_VIEW);
+    }
+}
+
+static void ub_draw(struct ov_vec *v, void *style) {
+    buf bar, any;
+    uint8_t *s = dl_div(bar);
+    if (!s) return;
+    s[DL_S_POSITION] = 1;   // absolute
+    cr_put(s, DL_S_INSET + 0, 0, 0);
+    cr_put(s, DL_S_INSET + 8, 0, 0);
+    cr_put(s, DL_S_INSET + 24, 0, 0);
+    cr_put(s, DL_S_SIZE + 0, 2, 1.0f);   // width: 100%
+
+    const char *msg = ub_updating ? "Atualizando WyzCord... o Discord vai reiniciar em instantes." : ub_text;
+    void *label = view_styled(ui_str(msg), 15, 0xffd0dfff);
+    void *mid = GAP(DO(ITEMS_CENTER, ROW(NEW())), ZOOMED(12));
+    mid = ADD_FIXED(mid, label);
+    if (!ub_updating) {
+        void *btn = dl_button(UB_APPLY, "wyzcord-upd-btn", "Atualizar", GREY, 0xffff, style);
+        mid = ADD_FIXED(mid, btn);
+    }
+    void *close_btn = dl_button(UB_CLOSE, "wyzcord-upd-x", "X", BARE, 0xffff, style);
+    void *row = DO(ITEMS_CENTER, ROW(NEW()));
+    row = ADD(row, DO(FLEX_1, NEW()));
+    row = ADD_FIXED(row, mid);
+    row = ADD(row, DO(FLEX_1, NEW()));
+    row = ADD_FIXED(row, close_btn);
+    row = F(PAD, U(BG, row, 0x3b0c1eff), ZOOMED(6));
+    uint8_t *rs = cr_node_style(&row);
+    cr_put(rs, DL_S_SIZE + 0, 2, 1.0f);
+    U(BORDER_COLOR, DO(BORDER_1, row), 0xe81d6288);
+
+    if (dl_push(bar, "wyzcord-update-bar", row, ub_clicked)) return;
+    CALL_OUT((into_any_fn)at(DIV_INTO_ANY), any, bar);
+    dl_vec_push(v, any);
+}
+
 static void dl_list(struct ov_vec *v, void *window, void **cx) {
     static int started;
     if (!cx) return;
@@ -451,6 +547,8 @@ static void dl_list(struct ov_vec *v, void *window, void **cx) {
         }
         started = 1;
     }
+    ub_poll();
+    if (ub_visible && !dl_open && !dl_own && dl_can_draw()) ub_draw(v, theme_style(cx[0]));
     if (dl_open && !dl_own && dl_can_draw()) dl_draw(v, window, cx);
 }
 
