@@ -4,7 +4,6 @@
 
 <br>
 
-# WyzCord
 ### O Client Mod nativo, leve e completo para o Discord Phoenix.
 
 <br>
