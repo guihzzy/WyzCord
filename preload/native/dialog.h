@@ -483,13 +483,14 @@ static void ub_poll(void) {
 }
 
 static void ub_clicked(uint32_t action) {
-    if (action == UB_CLOSE) {
+    uint32_t i = action - DL_MSG;
+    if (i == UB_CLOSE) {
         snprintf(ub_dismissed, sizeof ub_dismissed, "%s", ub_sha);
         ub_visible = 0;
         rd_redraw(DL_VIEW);
         return;
     }
-    if (action == UB_APPLY && !ub_updating) {
+    if (i == UB_APPLY && !ub_updating) {
         ub_updating = 1;
         FILE *f = requests_open();
         if (f) {
@@ -504,8 +505,8 @@ static void ub_draw(struct ov_vec *v, void *style) {
     buf bar, any;
     uint8_t *s = dl_div(bar);
     if (!s) return;
-    s[DL_S_POSITION] = 1;   // absolute
-    cr_put(s, DL_S_INSET + 0, 0, 0);
+    s[DL_S_POSITION] = 1;   // absolute, right below Discord's 32px titlebar
+    cr_put(s, DL_S_INSET + 0, 0, ZOOMED(32));
     cr_put(s, DL_S_INSET + 8, 0, 0);
     cr_put(s, DL_S_INSET + 24, 0, 0);
     cr_put(s, DL_S_SIZE + 0, 2, 1.0f);   // width: 100%
@@ -515,10 +516,10 @@ static void ub_draw(struct ov_vec *v, void *style) {
     void *mid = GAP(DO(ITEMS_CENTER, ROW(NEW())), ZOOMED(12));
     mid = ADD_FIXED(mid, label);
     if (!ub_updating) {
-        void *btn = dl_button(UB_APPLY, "wyzcord-upd-btn", "Atualizar", GREY, 0xffff, style);
+        void *btn = dl_button_sized(SMALL, UB_APPLY, "wyzcord-upd-btn", "Atualizar", GREY, 0xffff, style);
         mid = ADD_FIXED(mid, btn);
     }
-    void *close_btn = dl_button(UB_CLOSE, "wyzcord-upd-x", "X", BARE, 0xffff, style);
+    void *close_btn = dl_button_sized(SMALL, UB_CLOSE, "wyzcord-upd-x", "", BARE, icon_named("XSmall", 0xffff), style);
     void *row = DO(ITEMS_CENTER, ROW(NEW()));
     row = ADD(row, DO(FLEX_1, NEW()));
     row = ADD_FIXED(row, mid);
