@@ -9,7 +9,7 @@
 
 <br>
 
-[![Versão](https://img.shields.io/badge/VERS%C3%83O-V0.2.8-E81D62?style=for-the-badge)](https://github.com/guihzzy/WyzCord)
+[![Versão](https://img.shields.io/badge/VERS%C3%83O-V0.2.9-E81D62?style=for-the-badge)](https://github.com/guihzzy/WyzCord)
 &nbsp;
 [![Status](https://img.shields.io/badge/STATUS-BETA-F5A623?style=for-the-badge)](https://github.com/guihzzy/WyzCord)
 &nbsp;

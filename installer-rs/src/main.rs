@@ -165,7 +165,7 @@ impl eframe::App for WyzInstallerApp {
                         ui.add_space(-6.0);
                         ui.label(RichText::new("Cord").font(FontId::proportional(20.0)).strong().color(TEXT));
                         ui.add_space(4.0);
-                        ui.label(RichText::new("v0.2.8").font(FontId::proportional(11.5)).color(MUTED));
+                        ui.label(RichText::new("v0.2.9").font(FontId::proportional(11.5)).color(MUTED));
                     });
                     ui.label(
                         RichText::new("Instalador nativo para Discord Phoenix")
