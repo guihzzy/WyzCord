@@ -1,21 +1,62 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// WhosWatching: shows who is watching your stream in the voice user panel.
+// WhosWatching: shows "Spectators:" in white with circular user avatars below it in the voice panel.
 // plugin.py writes native-whos-watching.txt:
-// @streaming<TAB>1 (empty when not streaming)
-// @text<TAB>Assistindo (2): fulano, ciclano
+// @avatars<TAB>space-separated CDN avatar URLs (empty when not streaming or 0 spectators)
+// @stamp<TAB>monotonic counter that changes whenever the spectator list changes
 
 #include "../../preload/native/panel.h"
 
+#define WW_MAX 12
 static struct cr_table *ww_file;
+static char ww_urls[WW_MAX][192];
+static int ww_count;
+
+static void *ww_draw(size_t row, const struct panel_row *r, void *style) {
+    (void)row;
+    (void)r;
+    (void)style;
+    if (!ww_count) return NULL;
+    void *box = GAP(COL(NEW()), ZOOMED(6));
+    void *lbl = view_styled("Spectators:", 15, 0xffffffff);
+    box = ADD_FIXED(box, lbl);
+    void *pics = DO(FLEX_WRAP, GAP(ROW(NEW()), ZOOMED(6)));
+    for (int i = 0; i < ww_count; i++) {
+        void *pic = view_picture(ui_str(ww_urls[i]), 24, 1);
+        void *round = DO(FLEX_NONE, F(ROUNDED, DO(OVERFLOW_HIDDEN, pic), ZOOMED(12)));
+        pics = ADD_FIXED(pics, round);
+    }
+    return ADD_FIXED(box, pics);
+}
 
 static void ww_fill(struct panel_row *r) {
     cr_reload(ww_file);
-    const char *on = cr_opt(ww_file, "streaming");
-    if (!on || !*on) return;
-    const char *txt = cr_opt(ww_file, "text");
-    if (!txt || !*txt) return;
-    snprintf(r->text, sizeof r->text, "%s", txt);
-    r->rgba = 0xff5c97ff;   // WyzCord pink
+    const char *raw = cr_opt(ww_file, "avatars");
+    if (!raw || !*raw) {
+        ww_count = 0;
+        return;
+    }
+    int n = 0;
+    const char *p = raw;
+    while (*p && n < WW_MAX) {
+        while (*p == ' ') p++;
+        if (!*p) break;
+        const char *q = p;
+        while (*q && *q != ' ') q++;
+        size_t len = (size_t)(q - p);
+        if (len > 0 && len < sizeof ww_urls[0]) {
+            memcpy(ww_urls[n], p, len);
+            ww_urls[n][len] = 0;
+            n++;
+        }
+        p = q;
+    }
+    ww_count = n;
+    if (!ww_count) return;
+    snprintf(r->text, sizeof r->text, "Spectators:");
+    r->rgba = 0xffffffff;
+    r->draw = ww_draw;
+    const char *st = cr_opt(ww_file, "stamp");
+    r->stamp = st ? (uint64_t)strtoull(st, NULL, 10) : (uint64_t)ww_count;
 }
 
 static void ww_install(const struct native_build *b) {

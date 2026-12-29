@@ -1,17 +1,17 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Shows who is currently watching your Discord stream in the voice panel."""
+"""Shows circular avatars of users currently watching your Discord stream in the voice panel."""
 
 import chat_rows
 from wyzcord_api import define_settings, known_user, my_id, notify
 
 NAME = "WhosWatching"
-DESCRIPTION = "Mostra no painel de voz quem esta assistindo a sua transmissao"
+DESCRIPTION = "Shows avatars of spectators watching your stream in the voice panel"
 CATEGORY = "Voice"
 NATIVE = True
 RESTART_NEEDED = False
 
 FILE = chat_rows.ChatFile("whos-watching")
-state = {"key": None, "viewers": []}
+state = {"key": None, "viewers": [], "stamp": 0}
 
 
 def _viewer_name(uid):
@@ -19,42 +19,44 @@ def _viewer_name(uid):
     return u.get("global_name") or u.get("username") or str(uid)
 
 
+def _avatar_url(uid):
+    s = str(uid)
+    u = known_user(s) or {}
+    av = u.get("avatar")
+    if av:
+        ext = "gif" if str(av).startswith("a_") else "webp"
+        return f"https://cdn.discordapp.com/avatars/{s}/{av}.{ext}?size=64"
+    try:
+        idx = (int(s) >> 22) % 6
+    except ValueError:
+        idx = 0
+    return f"https://cdn.discordapp.com/embed/avatars/{idx}.png"
+
+
 def _write(_value=None):
+    me = str(my_id() or "")
     key = state["key"]
-    viewers = [v for v in state["viewers"] if str(v) != str(my_id() or "")]
-    if not key or (not viewers and not SETTINGS.store.show_empty):
-        FILE.option("streaming", "")
-        FILE.option("text", "")
+    viewers = [str(v) for v in state["viewers"] if str(v) and str(v) != me]
+    state["stamp"] += 1
+    if not key or not viewers:
+        FILE.option("avatars", "")
+        FILE.option("stamp", str(state["stamp"]))
         FILE.write()
         return
 
-    if not viewers:
-        text = "Transmitindo · 0 espectadores"
-    else:
-        names = [_viewer_name(v) for v in viewers]
-        shown = ", ".join(names[:4])
-        extra = f" +{len(names) - 4}" if len(names) > 4 else ""
-        text = f"Assistindo ({len(names)}): {shown}{extra}"
-
-    FILE.option("streaming", "1")
-    FILE.option("text", text)
+    urls = [_avatar_url(v) for v in viewers[:12]]
+    FILE.option("avatars", " ".join(urls))
+    FILE.option("stamp", str(state["stamp"]))
     FILE.write()
 
 
 SETTINGS = define_settings(
     NAME,
     {
-        "show_empty": {
-            "type": "bool",
-            "label": "Mostrar com 0 espectadores",
-            "description": "Exibe a linha mesmo quando ninguem estiver assistindo ainda",
-            "default": True,
-            "on_change": _write,
-        },
         "notify_join": {
             "type": "bool",
-            "label": "Notificar novos espectadores",
-            "description": "Envia uma notificacao quando alguem comecar a assistir sua live",
+            "label": "Notify when someone watches",
+            "description": "Send a notification when someone starts watching your stream",
             "default": False,
         },
     },
@@ -83,11 +85,12 @@ def on_dispatch(event, data):
 
     if event == "VOICE_STATE_UPDATE":
         me = my_id()
-        if me and str(data.get("user_id")) == str(me) and not data.get("channel_id"):
-            if state["key"]:
-                state["key"] = None
-                state["viewers"] = []
-                _write()
+        if me and str(data.get("user_id")) == str(me):
+            if not data.get("channel_id") or data.get("self_stream") is False:
+                if state["key"] or state["viewers"]:
+                    state["key"] = None
+                    state["viewers"] = []
+                    _write()
         return False
 
     stream_key = data.get("stream_key")
@@ -104,7 +107,7 @@ def on_dispatch(event, data):
             joined = [v for v in new_viewers if v not in old_set and v != str(my_id() or "")]
             if joined:
                 names = ", ".join(_viewer_name(v) for v in joined)
-                notify(f"{names} comecou a assistir sua transmissao.")
+                notify(f"{names} started watching your stream.")
         _write()
     elif event == "STREAM_DELETE":
         if state["key"] == stream_key:
