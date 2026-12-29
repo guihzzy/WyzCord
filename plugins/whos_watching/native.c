@@ -17,7 +17,7 @@ static void *ww_draw(size_t row, const struct panel_row *r, void *style) {
     (void)style;
     if (!ww_count) return NULL;
     void *box = GAP(COL(NEW()), ZOOMED(6));
-    void *lbl = view_styled("Spectators:", 15, 0xffffffff);
+    void *lbl = view_styled("Spectators:", 19, 0xffffffff);
     box = ADD_FIXED(box, lbl);
     void *pics = DO(FLEX_WRAP, GAP(ROW(NEW()), ZOOMED(6)));
     for (int i = 0; i < ww_count; i++) {
@@ -25,7 +25,8 @@ static void *ww_draw(size_t row, const struct panel_row *r, void *style) {
         void *round = DO(FLEX_NONE, F(ROUNDED, DO(OVERFLOW_HIDDEN, pic), ZOOMED(12)));
         pics = ADD_FIXED(pics, round);
     }
-    return ADD_FIXED(box, pics);
+    box = ADD_FIXED(box, pics);
+    return F(NODE_MARGIN_LEFT, F(PAD, box, ZOOMED(4)), ZOOMED(8));
 }
 
 static void ww_fill(struct panel_row *r) {
