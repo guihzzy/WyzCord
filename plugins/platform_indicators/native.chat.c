@@ -168,6 +168,23 @@ static void names_tick(void) {
     ((void (*)(void *))at(REFRESH))(names_app);
     for (int i = 0; i < RD_MAX_VIEWS; i++) rd_redraw(i);   // wakes Phoenix
 }
+static void platforms_sync_tick(void) {
+    static const struct nf_data *last_cur;
+    static struct timespec last_mtime;
+    if (!names_app || !platforms_on()) return;
+    nf_enter();
+    const struct nf_data *cur = nf_get(&platforms_file);
+    struct timespec mtime = cur ? cur->mtime : (struct timespec){0, 0};
+    nf_leave();
+    if (!cur || (cur == last_cur && mtime.tv_sec == last_mtime.tv_sec && mtime.tv_nsec == last_mtime.tv_nsec)) return;
+    last_cur = cur;
+    last_mtime = mtime;
+    if (!place_on(PLACE_LIST) && !place_on(PLACE_MESSAGES)) return;
+    friend_rows_sync(place_on(PLACE_LIST));
+    ((uint32_t (*)(void *, void *))at(SYNC_THEMES))(NULL, names_app);
+    ((void (*)(void *))at(REFRESH))(names_app);
+    for (int i = 0; i < RD_MAX_VIEWS; i++) rd_redraw(i);
+}
 static void names_watch(void *app) {
     static int state;
     names_app = app;
@@ -177,6 +194,7 @@ static void names_watch(void *app) {
     rd_set_notify(at(APP_NOTIFY));
     rd_start();
     rd_on_tick(names_tick);
+    rd_on_tick(platforms_sync_tick);
 }
 
 static void pic_install(void) {

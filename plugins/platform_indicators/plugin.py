@@ -72,6 +72,7 @@ FILE = paths.config_dir() / "native-platforms.txt"
 devices = {}  # user id -> {"desktop": "online", ...}, only the devices they're on
 dm_users = {}  # DM channel id -> the other person's user id
 bots = set()  # user ids of bots: no icons
+_styled = set()  # user ids already sent with a display_name_styles in this session
 _new = set()  # user ids whose devices changed since the last write
 _all = [False]  # True: the next write is the whole file
 _file = LineFile()
@@ -117,10 +118,13 @@ def walk(node, uid=None):
             _all[0] = True
         if "client_status" in node:
             remember(node, uid)
-        plain = "username" in node and "display_name_styles" in node and not node["display_name_styles"]
+        plain = "username" in node and "id" in node and not node.get("bot") and not node.get("display_name_styles")
         if plain and not is_you(node):
             node["display_name_styles"] = dict(PLAIN_STYLE, colors=[])
+            _styled.add(str(node["id"]))
             changed = True
+        elif "username" in node and "id" in node and node.get("display_name_styles"):
+            _styled.add(str(node["id"]))
         for v in node.values():
             if isinstance(v, (dict, list)):
                 changed |= walk(v, uid)
@@ -268,6 +272,7 @@ def on_dispatch(event, data):
     if event in ("MESSAGE_CREATE", "MESSAGE_UPDATE"):
         note_authors(data)
     if event == "READY":
+        _styled.clear()
         _hold_until[0] = time.monotonic() + HOLD_S
     elif event == "READY_SUPPLEMENTAL":
         _hold_until[0] = 0.0
@@ -281,4 +286,15 @@ def on_dispatch(event, data):
     changed = walk(data) if isinstance(data, (dict, list)) else False
     # before Phoenix gets the event: it redraws those names once, then keeps the drawing
     _flush()
+    if event == "READY_SUPPLEMENTAL":
+        need = (set(devices) | set(dm_users.values())) - _styled - bots - account.yours - {my_id()}
+        plain = without_style(need)
+        for i in range(0, len(plain), INTRODUCE):
+            introduce(plain[i : i + INTRODUCE])
+    elif event == "PRESENCE_UPDATE" and isinstance(data, dict):
+        uid = _id_of(data)
+        if uid and uid in devices and devices[uid] and uid not in _styled and uid not in bots and not is_you({"id": uid}):
+            plain = without_style([uid])
+            if plain:
+                introduce(plain)
     return changed

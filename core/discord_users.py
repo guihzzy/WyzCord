@@ -109,7 +109,7 @@ def without_style(uids):
     """Those of them whose name has no style of its own, for introduce()."""
     with _lock:
         found = [_people[uid] for uid in uids if uid in _people]
-        return [dict(u) for u in found if "display_name_styles" in u and not u["display_name_styles"]]
+        return [dict(u) for u in found if not u.get("display_name_styles")]
 
 
 def fetch_profile(uid, guild_id=None):
