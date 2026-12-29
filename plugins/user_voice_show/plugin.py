@@ -1,0 +1,158 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Marks who is in voice in the member list, and shows the channel in their full profile and menu. READY is partial:
+in some servers nobody is seen in voice until someone joins or leaves, so the answer says "that wyzcord has seen"."""
+
+import threading
+import time
+
+import chat_rows
+import wyzcord_guilds
+import profile_lines
+from wyzcord_api import CDN, define_settings, known_user, user_menu, users_in
+
+NAME = "UserVoiceShow"
+DESCRIPTION = "Shows who is in voice, and in which channel"
+CATEGORY = "Voice"
+NATIVE = True
+PARTLY_NATIVE = True
+HOW = None
+RESTART_NEEDED = False
+
+sections = profile_lines.Sections("voice")
+watched = {}  # user id -> True: whose profile was opened
+
+MARKS = chat_rows.ChatFile("voice-marks")
+EVERY = 0.25  # seconds between two writes: a big server has many voice events
+
+
+SETTINGS = define_settings(
+    NAME,
+    {
+        "memberList": {
+            "type": "bool",
+            "label": "Member list",
+            "description": "Marks people who are in voice",
+            "default": True,
+            "on_change": lambda _value: write_marks(),
+        },
+        "profile": {
+            "type": "bool",
+            "label": "Profiles",
+            "description": "Shows the voice channel in the full profile",
+            "default": True,
+            "on_change": lambda _value: [show(uid) for uid in list(watched)],
+        },
+    },
+)
+
+marks_lock = threading.Lock()
+marks = {"was": None, "at": 0.0, "timer": None}
+
+
+def write_marks():
+    """Now, or once a write is allowed again."""
+    with marks_lock:
+        wait = marks["at"] + EVERY - time.monotonic()
+        if wait > 0:
+            if marks["timer"] is None:
+                marks["timer"] = threading.Timer(wait, _late)
+                marks["timer"].daemon = True
+                marks["timer"].start()
+            return
+        now = wyzcord_guilds.voice_marks() if SETTINGS.store.memberList else {}
+        if now == marks["was"]:
+            return
+        marks.update(was=now, at=time.monotonic())
+        MARKS.clear()
+        for uid, kind in now.items():
+            MARKS.set(uid, kind)
+        MARKS.write()
+
+
+def _late():
+    with marks_lock:
+        marks["timer"] = None
+    write_marks()
+
+
+VOICE_EVENTS = {
+    "READY", "READY_SUPPLEMENTAL", "GUILD_CREATE", "GUILD_DELETE", "VOICE_STATE_UPDATE", "PASSIVE_UPDATE_V1",
+    "PASSIVE_UPDATE_V2", "CALL_CREATE", "CALL_UPDATE", "CALL_DELETE",
+}  # fmt: skip
+users = {}  # user id -> {"username", "global_name"}
+
+
+def remember_users(data):
+    for u in users_in(data):
+        users[str(u["id"])] = {"username": u.get("username") or "", "global_name": u.get("global_name")}
+
+
+def icon(gid):
+    picture = (wyzcord_guilds.guild(gid) or {}).get("icon")
+    return f"{CDN}/icons/{gid}/{picture}.webp?size=100&quality=lossless" if picture else ""
+
+
+def show(uid):
+    place = wyzcord_guilds.voice_of(uid) if SETTINGS.store.profile else None
+    rows = []
+    if place:
+        server, cid = place
+        if server is None:
+            rows = [profile_lines.item("In a call", second="Direct Messages")]
+        else:
+            channel = wyzcord_guilds.channel_name(cid)
+            rows = [
+                profile_lines.item(
+                    channel or "A voice channel",
+                    picture=icon(server),
+                    command=f"channel {cid}",
+                    second=wyzcord_guilds.guild_name(server) or "",
+                )
+            ]
+    sections.set(uid, None, profile_lines.ROWS, "In Voice", rows)
+
+
+def on_response(req, data):
+    opened = profile_lines.opened(req, data)
+    if opened:
+        watched[opened[0]] = True
+        while len(watched) > profile_lines.KEEP:
+            watched.pop(next(iter(watched)))
+        show(opened[0])
+    return False
+
+
+def on_dispatch(event, data):
+    if event in ("READY", "READY_SUPPLEMENTAL", "GUILD_CREATE", "VOICE_STATE_UPDATE") and isinstance(data, dict):
+        remember_users(data)
+        for uid in list(watched):
+            if event != "VOICE_STATE_UPDATE" or uid == str(data.get("user_id")):
+                show(uid)
+    if event in VOICE_EVENTS:
+        write_marks()
+    return False
+
+
+def on_command(args):
+    if args == "marks":
+        write_marks()
+
+
+def menu_voice(uid, gid):
+    person = users.get(uid) or known_user(uid) or {}
+    name = person.get("global_name") or person.get("username") or "That person"
+    place = wyzcord_guilds.voice_of(uid)
+    if place is None:
+        return f"{name} isn't in a voice channel that wyzcord has seen."
+    server, cid = place
+    if server is None:
+        return f"{name} is in a call in a DM or group."
+    return "{} is in {} on {}.".format(
+        name,
+        wyzcord_guilds.channel_name(cid, ask=True) or "a voice channel",
+        wyzcord_guilds.guild_name(server, ask=True) or "a server",
+    )
+
+
+write_marks()
+user_menu(NAME, "find", "Find Voice Channel", menu_voice)

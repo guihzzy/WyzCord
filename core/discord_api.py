@@ -1,0 +1,487 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Plugin requests to Discord's API, sent with Phoenix's headers and kept few (docs/discord-requests.md).
+Automatic ones, which no click or setting started, are also read-only, capped and cached."""
+
+import collections
+import contextlib
+import http.client as _httpclient
+import json
+import re
+import secrets
+import selectors
+import ssl
+import sys
+import threading
+import time
+
+from mitmproxy.net import encoding
+
+import local_only
+import logins
+from host import api_hooks, log_line, notify
+
+API_HEADERS = {}
+API_BASE = {"host": "discord.com", "path": "/api/v9"}  # as Phoenix last called it
+
+# headers that belong to a single request
+_PER_REQUEST = {
+    "host",
+    "content-length",
+    "content-type",
+    "transfer-encoding",
+    "connection",
+    "keep-alive",
+    "proxy-connection",
+    "te",
+    "upgrade",
+    "expect",
+    "x-context-properties",
+    "x-audit-log-reason",
+    "x-captcha-key",
+    "x-captcha-rqtoken",
+    "x-captcha-session-id",
+    "if-none-match",
+    "if-modified-since",
+    "range",
+    "x-wyzcord",
+}
+_API_PATH = re.compile(r"^(/api/v\d+)(/|$)")
+
+RATE = 1.0  # a second
+BURST = 3  # back to back
+ROUTE_GAP = 1.0  # seconds between two requests to the same route
+AUTO_PER_MINUTE = 20  # all plugins together
+AUTO_PER_HOUR = 120  # the same
+AUTO_CACHE = 60.0  # seconds
+MAX_WAIT = {True: 10.0, False: 30.0}  # seconds, by "automatic"
+ERROR_PAUSE = 60.0  # seconds
+# seconds the connection may have been quiet to be used again, by "only reads"
+IDLE = {True: 60.0, False: 5.0}
+# POSTs that only look something up, so automatic ones are fine
+READ_ONLY_POSTS = (re.compile(r"^/applications/\d+/external-assets$"),)
+
+_state = threading.local()
+
+
+def user_triggered():
+    return getattr(_state, "user", 0) > 0
+
+
+@contextlib.contextmanager
+def user_context():
+    """Requests made inside count as the user's."""
+    _state.user = getattr(_state, "user", 0) + 1
+    try:
+        yield
+    finally:
+        _state.user -= 1
+
+
+def user_action(fn):
+    """For a thread the user's click started, so its requests still count as theirs, and go out with the login of the
+    Discord they clicked in."""
+
+    def run(*args, **kwargs):
+        with user_context():
+            return fn(*args, **kwargs)
+
+    return logins.keeping(run)
+
+
+def remember_headers(req):
+    """Of a request Phoenix sends with its login."""
+    if not req.headers.get("authorization"):
+        return
+    fresh = {}
+    for k, v in req.headers.items(multi=True):  # multi: a header can be there more than once
+        name = k.lower()
+        if name.startswith(":") or name in _PER_REQUEST:
+            continue
+        fresh[name] = v if name not in fresh else fresh[name] + ("; " if name == "cookie" else ", ") + v
+    if fresh.get("authorization") != API_HEADERS.get("authorization"):
+        _limiter.auth_bad = None  # a new login: try again
+    stale = set(API_HEADERS) - set(fresh)
+    API_HEADERS.update(fresh)  # not cleared first: another thread may be copying it
+    for k in stale:
+        API_HEADERS.pop(k, None)
+    m = _API_PATH.match(getattr(req, "path", "") or "")
+    host = getattr(req, "host", None)
+    if m and host and (host == "discord.com" or host.endswith(".discord.com")):
+        API_BASE.update(host=host, path=m.group(1))
+    logins.used(fresh["authorization"], fresh, dict(API_BASE))
+
+
+def route_of(method, path):
+    """Channel, server and webhook ids have limits of their own, other ids are replaced."""
+    p = path.split("?")[0]
+    p = re.sub(r"/reactions/[^/]+", "/reactions/:emoji", p)
+    p = re.sub(r"(?<!/channels)(?<!/guilds)(?<!/webhooks)/\d{15,22}", "/:id", p)
+    return method.upper() + " " + p
+
+
+def _calling_plugin():
+    """The NAME of the plugin whose code called api(), or None."""
+    f = sys._getframe(2)
+    while f is not None:
+        g = f.f_globals
+        if str(g.get("__name__", "")).startswith("wyzcord_plugin_") and g.get("NAME"):
+            return g.get("NAME")
+        f = f.f_back
+    return None
+
+
+class Limiter:
+    """A token bucket, Discord's retry_after and X-RateLimit-* headers, and a growing pause after errors."""
+
+    def __init__(self, clock=time.monotonic, sleep=time.sleep):
+        self.clock, self.sleep = clock, sleep
+        self.lock = threading.Lock()
+        self.reset()
+
+    def reset(self):
+        self.tokens = float(BURST)
+        self.filled = self.clock()
+        self.route_next = {}  # route -> earliest next send
+        self.blocked = 0.0  # a global 429
+        self.fails = collections.Counter()
+        self.auto_sent = collections.deque()
+        self.cache = {}  # path -> (time, status, data)
+        self.inflight = {}
+        self.auth_bad = None
+
+    def auto_room(self):
+        now = self.clock()
+        sent = self.auto_sent
+        while sent and now - sent[0] >= 3600:
+            sent.popleft()
+        limits = ((AUTO_PER_MINUTE, 60), (AUTO_PER_HOUR, 3600))
+        return max([0.0] + [span - (now - sent[-most]) for most, span in limits if len(sent) >= most])
+
+    def reserve(self, route, auto):
+        """Book a slot: (seconds to wait, None), or (None, seconds) if that is over MAX_WAIT."""
+        with self.lock:
+            now = self.clock()
+            self.tokens = min(float(BURST), self.tokens + (now - self.filled) * RATE)
+            self.filled = now
+            wait = max(0.0, self.blocked - now, self.route_next.get(route, 0.0) - now)
+            if self.tokens < 1:
+                wait = max(wait, (1 - self.tokens) / RATE)
+            if auto:
+                wait = max(wait, self.auto_room())
+            if wait > MAX_WAIT[auto]:
+                return None, wait
+            # taken at the moment the request will go out
+            self.tokens += wait * RATE
+            self.tokens = min(float(BURST), self.tokens) - 1
+            self.filled = now + wait
+            self.route_next[route] = now + wait + ROUTE_GAP
+            if auto:
+                self.auto_sent.append(now + wait)
+            return wait, None
+
+    def answered(self, route, status, headers, data, login=None):
+        """Header names are in lower case."""
+        with self.lock:
+            now = self.clock()
+            if status == 429:
+                retry = None
+                if isinstance(data, dict):
+                    retry = data.get("retry_after")
+                if retry is None:
+                    retry = headers.get("retry-after") or headers.get("x-ratelimit-reset-after") or 5
+                try:
+                    retry = min(float(retry), 3600.0)
+                except (TypeError, ValueError):
+                    retry = 5.0
+                until = now + retry + 0.25
+                is_global = (
+                    (isinstance(data, dict) and data.get("global"))
+                    or headers.get("x-ratelimit-global")
+                    or headers.get("x-ratelimit-scope") == "global"
+                )
+                if is_global:
+                    self.blocked = max(self.blocked, until)
+                else:
+                    self.route_next[route] = max(self.route_next.get(route, 0.0), until)
+                self.fails[route] += 1
+                return
+            if status == 0 or status >= 500:
+                self.fails[route] += 1
+                pause = min(ERROR_PAUSE, 2.0 ** self.fails[route])
+                self.route_next[route] = max(self.route_next.get(route, 0.0), now + pause)
+                return
+            if status == 401:
+                self.auth_bad = login  # until Phoenix logs in again
+                logins.forget(login)
+            self.fails.pop(route, None)
+            if headers.get("x-ratelimit-remaining") == "0":
+                try:
+                    reset = float(headers.get("x-ratelimit-reset-after") or 1)
+                except ValueError:
+                    reset = 1.0
+                self.route_next[route] = max(self.route_next.get(route, 0.0), now + min(reset, 3600.0))
+
+
+_limiter = Limiter()
+_log_once = set()
+_conn = {"c": None, "host": None, "used": (0.0, 0.0)}
+_conn_lock = threading.Lock()
+
+
+def _refused(why, retry_after=None):
+    """What api() returns for a request wyzcord didn't send."""
+    if why not in _log_once:
+        _log_once.add(why)
+        log_line("api: not sent: " + why)
+    if retry_after is None:
+        return 0, None
+    return 429, {"message": "wyzcord: " + why, "retry_after": round(retry_after, 2), "global": False, "wyzcord": True}
+
+
+UNSURE_WHICH = (
+    "Discord is connected with more than one account, and wyzcord can't tell which one this is for. Nothing was sent. "
+    "Switch to the account you want in Discord, then try again."
+)
+UNSURE = (
+    "Two accounts are connected, and wyzcord can't tell which one this is for. Nothing was sent. To use it, close both "
+    "Discords, wait a minute and open only one."
+)
+_told = {"at": -1e9}
+
+
+def _unsure(auto):
+    if not auto and time.monotonic() - _told["at"] > 10:  # a click can ask for several things
+        _told["at"] = time.monotonic()
+        notify(UNSURE_WHICH if logins.one_discord() else UNSURE)
+    return _refused("two accounts are connected, and it isn't certain which one this is for")
+
+
+def _login(auto, path):
+    """(its headers, where Phoenix sends them), or None: a request never goes out as the wrong account."""
+    login = logins.to_ask_with(auto, path)
+    if login == "":
+        return dict(API_HEADERS), dict(API_BASE)
+    kept = logins.seen.get(login)
+    return (dict(kept["headers"]), kept["base"]) if kept else None
+
+
+def _connection(host, timeout, idle):
+    """(connection, is it new). Discord closes a quiet one, and what is sent into it then is lost without a word."""
+    c = _conn["c"]
+    # both clocks: the steady one stands still while the computer sleeps
+    quiet = max(abs(now - used) for now, used in zip(_clocks(), _conn["used"], strict=True))
+    if c is not None and c.sock is not None and _conn["host"] == host and quiet < idle and not _closed(c.sock):
+        c.timeout = timeout
+        c.sock.settimeout(timeout)
+        return c, False
+    _hang_up()
+    c = _httpclient.HTTPSConnection(host, timeout=timeout)
+    _conn.update(c=c, host=host)
+    return c, True
+
+
+def _closed(sock):
+    """Between two requests nothing comes in but the end of the connection."""
+    try:
+        with selectors.DefaultSelector() as s:
+            s.register(sock, selectors.EVENT_READ)
+            return bool(s.select(0))
+    except (OSError, ValueError):
+        return True
+
+
+def _clocks():
+    return time.monotonic(), time.time()
+
+
+def _hang_up():
+    c, _conn["c"] = _conn["c"], None
+    if c is not None:
+        with contextlib.suppress(OSError):
+            c.close()
+
+
+def _send(method, url_path, data, headers, timeout, host=None):
+    """Sent once more over a new connection only if it changes nothing or didn't leave whole: Discord never gets a
+    message twice."""
+    host = host or API_BASE["host"]
+    reads = method in ("GET", "HEAD")
+    with _conn_lock:
+        while True:
+            c, new = _connection(host, timeout, IDLE[reads])
+            whole = False
+            try:
+                c.putrequest(method, url_path, skip_host=True, skip_accept_encoding=True)
+                c.putheader("host", host)
+                for k, v in headers.items():
+                    c.putheader(k, v)
+                if data is not None:
+                    c.putheader("content-length", str(len(data)))
+                c.endheaders(data)
+                whole = True
+                res = c.getresponse()
+                raw = res.read()
+                hdrs = {k.lower(): v for k, v in res.getheaders()}
+                _conn["used"] = _clocks()
+                if res.will_close:
+                    _hang_up()
+                return res.status, hdrs, raw
+            except Exception as error:
+                _hang_up()
+                closed = isinstance(error, (ConnectionError, ssl.SSLError, _httpclient.HTTPException))
+                again = closed and not new and (reads or not whole)
+                # no path or text of the error: they can hold ids
+                log_line(
+                    f"api: {method}: {type(error).__name__} {'after' if whole else 'before'} it was sent, on "
+                    f"{'a new' if new else 'the kept'} connection{', sent again' if again else ''}"
+                )
+                if not again:
+                    raise
+
+
+def _decode(hdrs, raw):
+    enc = (hdrs.get("content-encoding") or "").strip().lower()
+    if enc and enc != "identity":
+        raw = encoding.decode(raw, enc)
+    return json.loads(raw) if raw else None
+
+
+def api(method, path, body=None, timeout=10):
+    """(status, parsed JSON or None). Blocks. Status 0: the network failed or it wasn't sent. 429 with {"wyzcord":
+    True, "retry_after": seconds}: held back by our own limit, so never retry in a loop."""
+    method = method.upper()
+    if "authorization" not in API_HEADERS:
+        return 0, None
+    if not path.startswith("/") or path.startswith("//"):
+        return _refused("bad path")
+    if local_only.names_ours(path, json.dumps(body)):
+        return _refused("it is about one of wyzcord's own messages")
+    auto = not user_triggered()
+    login = _login(auto, path)
+    if login is None:
+        return _unsure(auto)
+    if _limiter.auth_bad is not None and _limiter.auth_bad == login[0].get("authorization"):
+        return _refused("Discord said the login is no longer valid")
+    plugin = _calling_plugin()
+    reads = method in ("GET", "HEAD") or any(r.match(path.split("?")[0]) for r in READ_ONLY_POSTS)
+    if auto and plugin is not None and not api_hooks["plugin_enabled"](plugin):
+        return _refused(f"{plugin} is off")
+    if auto and not reads:
+        return _refused(f"{plugin or 'a plugin'} tried {method} {route_of(method, path)} without a command or click")
+    if auto and method == "GET":
+        return _ask_once(path, body, timeout, login)
+    return _request(method, path, body, timeout, auto, login)
+
+
+def _copy(data):
+    return json.loads(json.dumps(data))
+
+
+def _ask_once(path, body, timeout, login):
+    """From the cache, or one request shared by every thread that wants it."""
+    asked = login[0].get("authorization"), path
+    with _limiter.lock:
+        hit = _limiter.cache.get(asked)
+        if hit and _limiter.clock() - hit[0] < AUTO_CACHE:
+            return hit[1], _copy(hit[2])
+        asking = _limiter.inflight.get(asked)
+        if asking is None:
+            _limiter.inflight[asked] = threading.Event()
+    if asking is not None:
+        asking.wait(timeout + MAX_WAIT[True])
+        with _limiter.lock:
+            hit = _limiter.cache.get(asked)
+        if hit is None:
+            return 0, None  # it failed: don't ask again
+        return hit[1], _copy(hit[2])
+    try:
+        status, data = _request("GET", path, body, timeout, True, login)
+        if 0 < status < 500 and status != 429:
+            with _limiter.lock:
+                _limiter.cache[asked] = (_limiter.clock(), status, data)
+                if len(_limiter.cache) > 500:
+                    oldest = min(_limiter.cache, key=lambda k: _limiter.cache[k][0])
+                    _limiter.cache.pop(oldest, None)
+            data = _copy(data)
+        return status, data
+    finally:
+        with _limiter.lock:
+            asking = _limiter.inflight.pop(asked, None)
+        if asking is not None:
+            asking.set()
+
+
+class WithFile(dict):
+    """A body for api() with a file: (its name, its type, its bytes)."""
+
+    def __init__(self, fields, file):
+        super().__init__(fields)
+        self.file = file
+
+    def encoded(self):
+        """(bytes, content type)"""
+        name, kind, raw = self.file
+        edge = f"wyzcord-{secrets.token_hex(16)}"
+        part = f"--{edge}\r\ncontent-disposition: "
+        fields = "".join(f'{part}form-data; name="{k}"\r\n\r\n{v}\r\n' for k, v in self.items())
+        file = f'{part}form-data; name="file"; filename="{name}"\r\ncontent-type: {kind}\r\n\r\n'
+        return (fields + file).encode() + raw + f"\r\n--{edge}--\r\n".encode(), f"multipart/form-data; boundary={edge}"
+
+
+def _request(method, path, body, timeout, auto, login):
+    headers, base = login
+    route = route_of(method, path)
+    wait, too_long = _limiter.reserve(route, auto)
+    if wait is None:
+        return _refused(f"rate limit ({route})", too_long)
+    if wait > 0:
+        _limiter.sleep(wait)
+    data = None
+    if isinstance(body, WithFile):
+        data, headers["content-type"] = body.encoded()
+    elif body is not None:
+        data = json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode()
+        headers["content-type"] = "application/json"
+    try:
+        status, answer_headers, raw = _send(method, base["path"] + path, data, headers, timeout, base["host"])
+    except Exception:
+        _limiter.answered(route, 0, {}, None)
+        return 0, None
+    try:
+        parsed = _decode(answer_headers, raw)
+    except Exception:
+        parsed = None
+    _limiter.answered(route, status, answer_headers, parsed, headers.get("authorization"))
+    return status, parsed
+
+
+_guild_names = {"at": -1e9, "names": {}, "may": {}}
+_names_of = {None: _guild_names}  # account id -> its own
+
+
+def _names():
+    return _names_of.setdefault(logins.whose(), {"at": -1e9, "names": {}, "may": {}})
+
+
+def guild_names(max_age=600, ask=True):
+    """{server id: name}. READY usually lacks the names, because Phoenix has them cached. Blocks, unless ask=False."""
+    kept = _names()
+    age = time.monotonic() - kept["at"]
+    if ask and (age > max_age or (not kept["names"] and age > 60)):
+        kept["at"] = time.monotonic()  # set first: a failed request isn't repeated for 60 s
+        status, data = api("GET", "/users/@me/guilds")
+        if status == 200 and isinstance(data, list):
+            kept["may"] = {
+                str(g["id"]): int(g["permissions"]) | (1 << 3 if g.get("owner") else 0)  # an owner is an administrator
+                for g in data
+                if isinstance(g, dict) and g.get("id") and str(g.get("permissions", "")).isdigit()
+            }
+            kept["names"] = {
+                str(g["id"]): g.get("name") or str(g["id"]) for g in data if isinstance(g, dict) and g.get("id")
+            }
+    return dict(kept["names"])
+
+
+def my_permissions(gid):
+    """Yours in a whole server, as guild_names() was last told, or None."""
+    return _names()["may"].get(gid)

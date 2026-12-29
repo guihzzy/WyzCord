@@ -1,0 +1,93 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""plugins/<name>/: every folder loads, single files still work, and an update from v0.1.6 leaves nothing old."""
+
+import io
+import logging
+import os
+import sys
+import tarfile
+import tempfile
+from pathlib import Path
+
+import parity_common  # noqa: F401  (loads wyzcord with temp folders)
+
+import plugin_files
+import plugin_info
+import plugin_loader
+import updater
+
+ROOT = Path(__file__).resolve().parent.parent
+FOLDERS = sorted(p.parent for p in (ROOT / "plugins").glob("*/plugin.py"))
+
+
+def test_every_folder():
+    assert not list((ROOT / "plugins").glob("*.py")), "a plugin is a folder"
+    kept, plugin_info.works_here = plugin_info.works_here, lambda plugin: True
+    try:
+        everywhere = plugin_loader.load_plugins()
+    finally:
+        plugin_info.works_here = kept
+    assert [p.__name__ for p in everywhere] == [f"wyzcord_plugin_{f.name}" for f in FOLDERS]
+    assert [p.NAME for p in plugin_loader.PLUGINS] == [p.NAME for p in everywhere if plugin_info.works_here(p)]
+
+
+def test_single_files():
+    root = Path(tempfile.mkdtemp(prefix="wyzcord-folders-"))
+    folder = root / "plugins"
+    for name in ("alpha/plugin.py", "alpha.py", "beta/plugin.py", "alpha_two.py", "_helper.py", "empty/notes.txt"):
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_text(f"NAME = {name!r}\n")
+    assert plugin_files.find_plugins(folder) == (
+        [
+            ("alpha", folder / "alpha" / "plugin.py"),
+            ("alpha_two", folder / "alpha_two.py"),
+            ("beta", folder / "beta" / "plugin.py"),
+        ],
+        ["alpha.py"],
+    )
+    lines = []
+    handler = logging.Handler()
+    handler.emit = lambda record: lines.append(record.getMessage())
+    kept, plugin_loader.ROOT = plugin_loader.ROOT, root
+    plugin_loader.log.addHandler(handler)
+    try:
+        assert [p.NAME for p in plugin_loader.load_plugins()] == ["alpha/plugin.py", "alpha_two.py", "beta/plugin.py"]
+    finally:
+        plugin_loader.ROOT = kept
+        plugin_loader.log.removeHandler(handler)
+    assert "left over from an older wyzcord, not loaded: alpha.py" in lines, lines
+
+
+def test_update_from_single_files():
+    """Its loop is the same as in v0.1.6, whose updater does this update."""
+    if os.name == "nt":
+        return  # Windows runs the setup: test_setup_clears_first
+    root = Path(tempfile.mkdtemp(prefix="wyzcord-update-"))
+    app, archive = root / "app", root / "wyzcord-update-linux.tar.gz"
+    (app / "plugins" / "__pycache__").mkdir(parents=True)
+    (app / "VERSION").write_text("0.1.6")
+    for folder in FOLDERS:
+        (app / "plugins" / f"{folder.name}.py").write_text("NAME = 'old'\n")
+    (app / "plugins" / "clear_urls_rules.json").write_text("{}")
+    with tarfile.open(archive, "w:gz") as tar:
+        tar.add(ROOT / "plugins", "wyzcord/plugins")
+        for name, text in {"VERSION": "0.2.0", "wyzcord": "#!/bin/sh\n", "install.sh": "true\n"}.items():
+            info = tarfile.TarInfo(f"wyzcord/{name}")
+            info.size = len(text)
+            tar.addfile(info, io.BytesIO(text.encode()))
+    kept, updater.ROOT = updater.ROOT, app
+    try:
+        updater.apply_linux(archive.as_uri(), "0.2.0")
+    finally:
+        updater.ROOT = kept
+    assert (app / "VERSION").read_text(encoding="utf-8") == "0.2.0"
+    assert not [p.name for p in (app / "plugins").iterdir() if p.is_file()], "old single files are still there"
+    found, left_out = plugin_files.find_plugins(app / "plugins")
+    assert [name for name, _ in found] == [f.name for f in FOLDERS] and not left_out
+
+
+if __name__ == "__main__":
+    test_every_folder()
+    test_single_files()
+    test_update_from_single_files()
+    print("plugin folders ok", file=sys.stderr)

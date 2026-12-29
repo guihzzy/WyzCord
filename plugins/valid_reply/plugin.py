@@ -1,0 +1,156 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Parts are based on Vencord's ValidReply (index.ts), GPL-3.0-or-later,
+# Copyright (c) 2024 Vendicated and contributors.
+# Other parts are based on phoecord's valid_reply.rs, GPL-3.0-or-later,
+# Copyright (C) 2026 Cheterin Group. Changed for wyzcord, December 2026.
+"""Fills in replies that would show "Message could not be loaded", while the answer or new message waits. It can't be
+repaired afterwards: Phoenix ignores `referenced_message` in updates, and sending the message as new again would
+notify twice. `referenced_message` null means deleted, so such a reply is left alone. Discord is asked only for the
+channel that is open, and for pins and search results."""
+
+import json
+import threading
+import time
+
+import open_channel
+from wyzcord_api import (
+    APART_LISTS,
+    MESSAGE_LISTS,
+    Lookups,
+    Recent,
+    api,
+    hold,
+    is_message,
+    later,
+    top_messages,
+)
+
+NAME = "ValidReply"
+DESCRIPTION = "Fills in replies that Discord shows without their message"
+CATEGORY = "Chat"
+RESTART_NEEDED = False
+
+REPLY = 19
+PER_MINUTE = 5
+PER_LIST = 3  # of a channel's history, pins or search results: the first ones, which are on screen
+KEEP = 100
+WAIT = 1.0  # seconds a new message or a channel's history waits at most
+WAIT_APART = 1.5  # pins and search results
+
+cache = Recent(KEEP)  # message id -> message, or None (deleted)
+asking = set()  # (channel id, original id): being fetched
+quiet_until = 0.0  # Discord said to wait: no requests before this
+lock = threading.Lock()
+lookups = Lookups(lock, per_minute=PER_MINUTE)
+
+
+def wanted(msg):
+    """(channel id, message id) of the original a reply lacks, or None."""
+    if msg.get("type") != REPLY:
+        return None
+    ref = msg.get("message_reference")
+    if not isinstance(ref, dict) or not ref.get("message_id") or "referenced_message" in msg:
+        return None
+    cid = str(msg["channel_id"])
+    return (cid, str(ref["message_id"])) if str(ref.get("channel_id") or cid) == cid else None
+
+
+def plain(orig):
+    out = json.loads(json.dumps(orig))
+    out.pop("referenced_message", None)
+    return out
+
+
+def keep(mid, msg):
+    with lock:
+        cache[mid] = msg
+
+
+def see(msg, page=None):
+    """From the page or the cache. True if msg was changed."""
+    want = wanted(msg)
+    if not want:
+        return False
+    mid = want[1]
+    orig = (page or {}).get(mid)
+    if orig is None:
+        with lock:
+            if mid not in cache:
+                return False
+            orig = cache[mid]
+    msg["referenced_message"] = None if orig is None else plain(orig)
+    return True
+
+
+def lookup(cid, mid):
+    """The message, None (deleted / not shown) or "retry"."""
+    global quiet_until
+    if time.monotonic() < quiet_until:
+        return "retry"
+    status, data = api("GET", f"/channels/{cid}/messages?limit=1&around={mid}")
+    if status == 200 and isinstance(data, list):
+        return next((m for m in data if isinstance(m, dict) and str(m.get("id")) == mid), None)
+    if status in (403, 404):
+        return None
+    if status == 429:
+        quiet_until = time.monotonic() + min(float((data or {}).get("retry_after") or 1), 60)
+    return "retry"
+
+
+def resolve(key):
+    try:
+        got = lookup(*key)
+        if got != "retry":
+            keep(key[1], got)
+    finally:
+        with lock:
+            asking.discard(key)
+
+
+def known(key):
+    """Found, or no longer being asked."""
+    with lock:
+        return key[1] in cache or key not in asking
+
+
+def fill_held(msgs, seconds):
+    """For `seconds` at most. True if a message was changed."""
+    keys = list(dict.fromkeys(k for k in map(wanted, msgs) if k))
+    with lock:
+        for key in keys:
+            if key[1] not in cache and key not in asking:
+                asking.add(key)
+                lookups.add(key)
+    hold(lookups, keys, resolve, known, seconds)
+    with lock:  # over the limit or out of time: it couldn't be shown any more
+        left = lookups.forget(keys)
+        asking.difference_update(left)
+    return any([see(m) for m in msgs])
+
+
+EVENTS = ("MESSAGE_CREATE",)
+
+
+def on_dispatch(event, data):
+    if event != "MESSAGE_CREATE" or not is_message(data):
+        return False
+    if see(data):
+        return True
+    if not wanted(data) or not open_channel.is_open(data["channel_id"]):
+        return False
+    return later(lambda: fill_held([data], WAIT))
+
+
+def on_response(req, data):
+    m = MESSAGE_LISTS.match(req.wyzcord_path)
+    if req.method != "GET" or not m:
+        return False
+    msgs = top_messages(data)
+    page = {str(m["id"]): m for m in msgs}
+    changed = any([see(m, page) for m in msgs])
+    apart = bool(APART_LISTS.match(req.wyzcord_path))
+    missing = [msg for msg in msgs if wanted(msg)][:PER_LIST]
+    if missing and (apart or open_channel.is_open(m.group(1))):
+        seconds = WAIT_APART if apart else WAIT
+        return later(lambda: fill_held(missing, seconds) or changed)
+    return changed

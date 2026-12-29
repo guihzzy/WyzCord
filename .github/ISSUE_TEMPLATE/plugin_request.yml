@@ -1,0 +1,21 @@
+name: Plugin idea
+description: Suggest a new plugin, or a feature of another client
+labels: [plugin request]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What should the plugin do?
+      description: If another client has it, name the client and the plugin.
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: rules
+    attributes:
+      label: Before you send it
+      options:
+        - label: It isn't in docs/plugins.md or an open issue yet
+          required: true
+        - label: It fits the plugin rules in CONTRIBUTING.md (nothing that acts like a bot or gets round a paid feature; FakeNitro is the one exception)
+          required: true

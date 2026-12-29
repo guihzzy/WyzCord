@@ -1,0 +1,387 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// A plugin's icons in the chat bar, left of the gift: docs/native-plugins.md, "Chat bar".
+
+// Each of the chat bar's icons has a function (out: Option<AnyElement>, the bar's view, &params, window, cx).
+// The gift's comes first and is called for every bar, also where there is no gift. We put ours and
+// what it returned in one row, with the bar's own gap.
+
+// Ours are Phoenix's Clickable in a Div with one of its tooltips. By offset:
+#ifndef WYZCORD_CHAT_BAR_H
+#define WYZCORD_CHAT_BAR_H
+
+#include "chat_rows.h"
+#include "panel.h"
+#include "redraw.h"
+
+#define CB_MAX 8
+#define CB_SIZE 32.0f
+#define CB_GAP 8.0f
+#define CB_RADIUS 8.0f
+#define CB_ICON_20 5            // make_icon's size: 20 px
+#define CB_HOVER 0x280          // Option<StyleRefinement>: tag 2 is none. The button's own style is at 0
+#define CB_STYLE_LEN 0x280
+#define CB_CHILDREN 0x668
+#define CB_CLICK 0x6b0          // Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>
+#define CB_S_RADII 0x130        // 4 x Option<AbsoluteLength>: tag 0 px
+#define CB_S_BACKGROUND 0x150   // Option<Fill>, 0x48 bytes
+#define CB_S_SIZE 0x1e8         // width, height
+#define CB_S_POSITION 0x275     // u8: 0 is relative
+#define CB_S_JUSTIFY 0x27c      // u8, as CR_S_ALIGN_ITEMS: 4 centre
+#define CB_DIV_CHILDREN 0x40
+#define CB_INTER_ID 0x3c8       // Option<ElementId>: 2 is a name, a SharedString at +8
+#define CB_INTER_STYLE 0x448    // its StyleRefinement
+#define CB_TIP_OPTIONS 0x110    // a tooltip's options, about 0x108 bytes. Those that aren't 0 by default:
+#define CB_TIP_KIND 0x38        // 2
+#define CB_TIP_KIND2 0xa8
+#define CB_TIP_BYTE 0x40        // 0xff
+#define CB_TIP_BYTE2 0x58
+#define CB_TIP_FLAG 0x81        // 1
+#define CB_P_WRITE 0x24         // params, u8: you can write here (not in a read-only channel)
+#define CB_P_NARROW 0x26
+// Window: the focused element's id, two u32, the first 0 for none. In the checked bytes of CB_FOCUS.
+#if NATIVE_LINUX
+#define CB_WINDOW_FOCUS NUMBER(0x4368, 0x5768)
+#else
+#define CB_WINDOW_FOCUS NUMBER(0x4348, 0x5748)
+#endif
+#define CB_T_TILE 0x698
+#define CB_T_ICON 0x6b0
+#define CB_T_ICON_ON 0x6ac
+
+struct chat_button {
+    const char *icon;      // Phoenix's, or ours (ui/svg.c)
+    const char *tip;
+    int on;                // white on a tile
+    int narrow;            // also in a narrow bar, where Phoenix leaves out GIFs and stickers
+};
+// The chat pane whose bar is drawn, for draft.h. Only while `fill` runs.
+static struct {
+    const uint8_t *pane;
+    void *app;
+} cb_bar;
+typedef int (*cb_fill_fn)(struct chat_button *b);
+typedef void (*cb_click_fn)(void *app, const uint8_t *pane);
+
+typedef uint8_t cb_buf[0x800] __attribute__((aligned(16)));
+typedef void *(*cb_part_fn)(void *out, void *self, uint8_t *params, void *window, void **cx);
+typedef void *(*cb_new_fn)(void *out, const char *id, size_t len, const void *label);
+typedef void *(*cb_tip_fn)(void *out, void *div, void *text, void *options);
+typedef void (*cb_focus_fn)(void *window, const uint64_t *id, void *app);
+static cb_part_fn cb_orig;
+static cb_new_fn cb_new;
+static into_any_fn cb_into_any;
+static cb_tip_fn cb_tip;
+static cb_focus_fn cb_focus;
+static struct {
+    const char *name;
+    cb_fill_fn fill;
+    cb_click_fn click;
+} cb_buttons[CB_MAX];
+static int cb_n;
+
+// A thread beside its channel has a bar of its own.
+#define CB_VIEWS 8
+#define CB_HANDLE 32            // a view's id, a Weak for the whole app, its TypeId
+static struct cb_view {
+    void *app;
+    uint8_t handle[CB_HANDLE] __attribute__((aligned(8)));
+    unsigned long long drawn;
+    uint64_t focus, before;
+} cb_views[CB_VIEWS];
+static int cb_note_view(void **cx) {   // cx: a gpui Context, {the App, the view's handle}
+    static unsigned long long clock;
+    int k = 0;
+    for (int i = 0; i < CB_VIEWS; i++) {
+        if (cb_views[i].app && !memcmp(cb_views[i].handle, cx + 1, 8)) {
+            k = i;
+            break;
+        }
+        if (cb_views[i].drawn < cb_views[k].drawn) k = i;
+    }
+    if (!cb_views[k].app || memcmp(cb_views[k].handle, cx + 1, 8)) cb_views[k].focus = cb_views[k].before = 0;
+    cb_views[k].app = cx[0], cb_views[k].drawn = ++clock;
+    memcpy(cb_views[k].handle, cx + 1, CB_HANDLE);
+    return k;
+}
+static uint64_t cb_focused(const void *window) {
+    uint64_t id;
+    memcpy(&id, (const uint8_t *)window + CB_WINDOW_FOCUS, 8);
+    return (uint32_t)id ? id : 0;
+}
+static void cb_note_focus(struct cb_view *v, const void *window) {
+    uint64_t now = cb_focused(window);
+    if (now && now != v->focus) v->before = v->focus, v->focus = now;
+}
+static void cb_focus_back(struct cb_view *v, void *window, void *app) {
+    cb_note_focus(v, window);
+    if (!v->before) return;
+    uint64_t id = v->before;
+    v->focus = id, v->before = 0;
+    cb_focus(window, &id, app);
+}
+static void cb_redraw(void) {
+    for (int i = 0; i < CB_VIEWS; i++) {
+        uint32_t id[2];
+        memcpy(id, cb_views[i].handle, sizeof id);
+        if (cb_views[i].app && rd_notify) rd_notify(cb_views[i].app, id[0], id[1]);
+    }
+}
+
+struct cb_rc {
+    uint64_t strong, weak, which;
+};
+static struct cb_rc cb_rcs[CB_VIEWS][CB_MAX];
+static void cb_clicked(uint64_t *which, void *event, void *window, void *app) {
+    (void)event;
+    uint64_t view = *which / CB_MAX, button = *which % CB_MAX;
+    if (view >= CB_VIEWS || button >= (uint64_t)cb_n) return;
+    cb_focus_back(&cb_views[view], window, app);
+    cb_buttons[button].click(app, cb_views[view].handle);
+    cb_redraw();
+}
+static void *cb_vtable[6];      // drop (none), size, align, call_once, call_mut, call
+
+struct cb_hsla {
+    float h, s, l, a;
+};
+static struct cb_hsla cb_hsla(uint32_t rgba) {
+    float r = (rgba >> 24 & 255) / 255.0f, g = (rgba >> 16 & 255) / 255.0f, b = (rgba >> 8 & 255) / 255.0f;
+    float hi = r > g ? r : g, lo = r < g ? r : g;
+    if (b > hi) hi = b;
+    if (b < lo) lo = b;
+    struct cb_hsla c = {0, 0, (hi + lo) / 2, (rgba & 255) / 255.0f};
+    float d = hi - lo;
+    if (d <= 0) return c;
+    c.s = d / (c.l > 0.5f ? 2 - hi - lo : hi + lo);
+    c.h = (hi == r ? (g - b) / d + (g < b ? 6 : 0) : hi == g ? (b - r) / d + 2
+                                                             : (r - g) / d + 4) /
+        6;
+    return c;
+}
+static void cb_background(uint8_t *s, uint32_t rgba) {
+    struct cb_hsla c = cb_hsla(rgba);
+    memset(s + CB_S_BACKGROUND, 0, 0x48);
+    memcpy(s + CB_S_BACKGROUND + 8, &c, sizeof c);
+}
+
+static void cb_str(uint8_t out[24], const char *s) {   // a SharedString of a text that stays
+    size_t n = strlen(s);
+    memset(out, 0, 24);
+    out[0] = 24;
+    memcpy(out + 8, &s, 8);
+    memcpy(out + 16, &n, 8);
+}
+
+static uint8_t *cb_div(uint8_t *out) {
+    buf box;
+    CALL_OUT((div_new_fn)at(DIV_NEW), box, (void *)(base + B->div_location));
+    CALL_OUT((into_any_fn)at(DIV_FLEX), out, box);
+    uint8_t *inter = *(uint8_t **)(out + 8);
+    cr_put(*(uint8_t **)(inter + CB_INTER_STYLE), CR_S_SHRINK, 1, 0.0f);
+    return inter;
+}
+
+static void cb_with_tip(uint8_t any[32], const char *id, const char *tip) {
+    buf div, with;
+    uint8_t text[24] __attribute__((aligned(8))), options[CB_TIP_OPTIONS] __attribute__((aligned(16))) = {0};
+    uint8_t *inter = cb_div(div);
+    inter[CB_INTER_ID] = 2;
+    cb_str(inter + CB_INTER_ID + 8, id);
+    ((push_fn)at(CHILDREN_PUSH))(div + CB_DIV_CHILDREN, any);
+    options[CB_TIP_KIND] = options[CB_TIP_KIND2] = 2;
+    options[CB_TIP_BYTE] = options[CB_TIP_BYTE2] = 0xff;
+    options[CB_TIP_FLAG] = 1;
+    cb_str(text, tip);
+    CALL_OUT(cb_tip, with, div, text, options);
+    CALL_OUT((into_any_fn)at(DIV_INTO_ANY), any, with);
+}
+
+static void cb_button(uint8_t any[32], const char *id, const struct chat_button *look, struct cb_rc *rc, void **vtable, uint8_t *style, void *app) {
+    static cb_buf b;
+    uint8_t text[24] __attribute__((aligned(8)));
+    float zoom = ((rem_fn)at(REM))(1);
+    uint32_t tile, colour;
+    memcpy(&tile, style + CB_T_TILE, 4);
+    memcpy(&colour, style + (look->on ? CB_T_ICON_ON : CB_T_ICON), 4);
+    cb_str(text, look->tip);
+    CALL_OUT(cb_new, b, id, strlen(id), text);
+    memcpy(b + CB_HOVER, b, CB_STYLE_LEN);
+    cb_background(b + CB_HOVER, tile);
+    if (look->on) cb_background(b, tile);
+    b[CR_S_DISPLAY] = 1;
+    b[CR_S_ALIGN_ITEMS] = b[CB_S_JUSTIFY] = 4;
+    b[CB_S_POSITION] = 0;
+    cr_put(b, CB_S_SIZE, 0, CB_SIZE * zoom);
+    cr_put(b, CB_S_SIZE + 8, 0, CB_SIZE * zoom);
+    cr_put(b, CR_S_SHRINK, 1, 0.0f);
+    for (int k = 0; k < 4; k++) cr_put(b, CB_S_RADII + 8 * (size_t)k, 0, CB_RADIUS * zoom);
+    buf icon = {0}, drawn;
+    make_icon(icon, icon_named(look->icon, 0), colour, CB_ICON_20);
+    CALL_OUT((icon_render_fn)at(ICON_RENDER), drawn, icon, style, app);
+    ((push_fn)at(CHILDREN_PUSH))(b + CB_CHILDREN, drawn);
+    rc->strong++;
+    void *click[2] = {&rc->strong, vtable};
+    memcpy(b + CB_CLICK, click, sizeof click);
+    CALL_OUT(cb_into_any, any, b);
+    cb_with_tip(any, id, look->tip);
+}
+
+static int cb_shows(int i, struct chat_button *look, const uint8_t *params) {
+    memset(look, 0, sizeof *look);
+    if (!params[CB_P_WRITE] || !native_on(cb_buttons[i].name) || !cb_buttons[i].fill(look)) return 0;
+    return look->icon && look->tip && (look->narrow || !params[CB_P_NARROW]);
+}
+
+// In a small window our buttons would leave no room to type. Phoenix needs CB_TAKEN of the width,
+// less when the bar is narrow (below about 450). Ours go one by one, from the last, before less
+// than CB_ROOM is left; those that stay in a narrow bar and those that are on go last.
+#define CB_TAKEN 284
+#define CB_TAKEN_NARROW 204
+#define CB_ROOM 180
+
+static int cb_fit(float width, int narrow) {
+    if (width <= 0) return CB_MAX;
+    float n = (width - (narrow ? CB_TAKEN_NARROW : CB_TAKEN) - CB_ROOM) / (CB_SIZE + CB_GAP);
+    return n >= CB_MAX ? CB_MAX : n > 0 ? (int)n
+                                        : 0;
+}
+
+// Leaves `room` of the buttons, but always those with `narrow`.
+static int cb_choose(const struct chat_button *look, int *shown, int n, int room) {
+    int in = 0;
+    for (int turn = 0; turn < 3; turn++)
+        for (int i = 0; i < n; i++) {
+            int of = look[i].narrow ? 0 : look[i].on ? 1
+                                                     : 2;
+            if (!shown[i] || of != turn) continue;
+            if (turn && in >= room) shown[i] = 0;
+            else in++;
+        }
+    return in;
+}
+
+static void *cb_part(void *out, void *self, uint8_t *params, void *window, void **cx) {
+    struct chat_button look[CB_MAX];
+    int shown[CB_MAX];
+    cb_bar.pane = self, cb_bar.app = cx ? cx[0] : NULL;
+    for (int i = 0; i < cb_n; i++) {
+        shown[i] = cb_shows(i, &look[i], params);
+    }
+    int n = cb_choose(look, shown, cb_n, cb_fit(rd_width(window), params[CB_P_NARROW]));
+    cb_bar.pane = NULL, cb_bar.app = NULL;
+    void *r = CALL_OUT(cb_orig, out, self, params, window, cx);
+    if (!cx || !cx[0]) return r;
+    rd_start();
+    int view = cb_note_view(cx);
+    cb_note_focus(&cb_views[view], window);
+    if (!n) return r;
+    uint8_t *style = theme_style(cx[0]);
+    buf row;
+    uint8_t any[32] __attribute__((aligned(16)));
+    cr_put(*(uint8_t **)(cb_div(row) + CB_INTER_STYLE), CR_S_GAP, 0, CB_GAP * ((rem_fn)at(REM))(1));
+    for (int i = 0; i < cb_n; i++) {
+        if (!shown[i]) continue;
+        cb_button(any, cb_buttons[i].name, &look[i], &cb_rcs[view][i], cb_vtable, style, cx[0]);
+        ((push_fn)at(CHILDREN_PUSH))(row + CB_DIV_CHILDREN, any);
+    }
+    if (*(uint64_t *)out) {
+        memcpy(any, out, sizeof any);
+        ((push_fn)at(CHILDREN_PUSH))(row + CB_DIV_CHILDREN, any);
+    }
+    CALL_OUT((into_any_fn)at(DIV_INTO_ANY), out, row);
+    return r;
+}
+
+#if NATIVE_MAC
+// arm64: `out` comes in x8; the stub makes it the first argument
+__asm__(
+    ".text\n"
+    ".p2align 2\n"
+    ".private_extern _wyzcord_cb_part_thunk\n"
+    "_wyzcord_cb_part_thunk:\n"
+    "    mov x4, x3\n"
+    "    mov x3, x2\n"
+    "    mov x2, x1\n"
+    "    mov x1, x0\n"
+    "    mov x0, x8\n"
+    "    b _wyzcord_cb_part\n");
+void wyzcord_cb_part_thunk(void);
+__attribute__((used, visibility("hidden"))) void *wyzcord_cb_part(void *out, void *self, uint8_t *params, void *window, void **cx) {
+    return cb_part(out, self, params, window, cx);
+}
+#define CB_DETOUR ((void *)wyzcord_cb_part_thunk)
+#else
+#define CB_DETOUR ((void *)cb_part)
+#endif
+
+static int cb_builders(const struct native_build *b, int i_new, int i_into_any, int i_tip) {
+    static const int need[] = {DIV_NEW, DIV_FLEX, DIV_INTO_ANY, CHILDREN_PUSH, ICON_RENDER, THEME, REM, APP_NOTIFY};
+    if (cb_new) return 0;
+    for (size_t i = 0; i < sizeof need / sizeof *need; i++)
+        if (!fits(B, need[i])) return -1;
+    cb_vtable[1] = cb_vtable[2] = (void *)8;
+    cb_vtable[3] = cb_vtable[4] = cb_vtable[5] = RAW(cb_clicked);
+    for (int i = 0; i < CB_VIEWS * CB_MAX; i++) cb_rcs[i / CB_MAX][i % CB_MAX] = (struct cb_rc){1ull << 32, 1, (uint64_t)i};
+    rd_set_notify(at(APP_NOTIFY));
+    cb_into_any = (into_any_fn)NATIVE_AT(b, i_into_any);
+    cb_tip = (cb_tip_fn)NATIVE_AT(b, i_tip);
+    cb_new = (cb_new_fn)NATIVE_AT(b, i_new);
+    return 0;
+}
+
+// The first rows of a plugin's table
+enum {
+    CB_PART,
+    CB_NEW,        // Clickable::new(out, id, id_len, &SharedString label)
+    CB_INTO_ANY,   // Clickable::into_any_element(out, clickable)
+    CB_TIP,        // (out: Div, Div, &SharedString, &options) -> the Div with a tooltip
+    CB_FOCUS,      // Window::focus(window, &the element's id, app)
+    CB_BOUNDS,
+    CB_NFN,
+    // Linux only: Poller::wait, for redraw.h's tick
+    CB_WAIT = CB_NFN
+};
+
+// Call from install. `i_wait`: CB_WAIT if it has a tick, else -1. 0 when it's in.
+static int cb_add(const struct native_build *b, const char *name, cb_fill_fn fill, cb_click_fn click, int i_wait) {
+    if (cb_n == CB_MAX || cb_builders(b, CB_NEW, CB_INTO_ANY, CB_TIP)) return -1;
+    if (!cb_orig) cb_orig = (cb_part_fn)native_hook(b, CB_PART, CB_DETOUR);
+    if (!cb_orig) return -1;
+    cb_focus = (cb_focus_fn)NATIVE_AT(b, CB_FOCUS);
+#if NATIVE_LINUX
+    if (i_wait >= 0) rd_set_wait(b, i_wait);
+#else
+    (void)i_wait;
+#endif
+    cb_buttons[cb_n].name = name, cb_buttons[cb_n].fill = fill, cb_buttons[cb_n].click = click;
+    cb_n++;
+    return 0;
+}
+
+// A button for one of its plugin's switches. A click asks the proxy ("toggle", see plugin.py's
+// on_command) and shows the new look at once; the state file then settles it.
+struct cb_switch {
+    const char *name, *key;
+    int def;
+    int wanted;                 // 1 + the value the click asked for, or 0
+    long long until;
+    int seen;
+};
+#define CB_SETTLE_MS 3000
+static int cb_switch_on(struct cb_switch *s) {
+    int on = native_setting_on(s->name, s->key, s->def);
+    if (s->wanted && (s->wanted - 1 == on || wyzcord_now_ms() > s->until)) s->wanted = 0;
+    return s->wanted ? s->wanted - 1 : on;
+}
+static void cb_switch_click(struct cb_switch *s) {
+    int on = !cb_switch_on(s);
+    s->wanted = 1 + on;
+    s->until = wyzcord_now_ms() + CB_SETTLE_MS;
+    panel_request(s->name, on ? "on" : "off");
+}
+static void cb_switch_tick(struct cb_switch *s) {
+    int on = cb_switch_on(s);
+    if (on != s->seen) s->seen = on, cb_redraw();
+}
+
+#endif

@@ -1,0 +1,115 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Parts are based on Vencord's ReverseImageSearch (index.tsx), GPL-3.0-or-later,
+# Copyright (c) 2022 Vendicated and contributors.
+# Other parts are based on phoecord's reverse_image_search.rs, GPL-3.0-or-later,
+# Copyright (C) 2026 Cheterin Group. Changed for wyzcord, December 2026.
+"""Looks up a picture on the engine you choose, from its menu. The link only goes to that engine, and only when you
+click."""
+
+import re
+from urllib.parse import quote
+
+from wyzcord_api import (
+    Recent,
+    define_settings,
+    fetch_message,
+    menu_update,
+    message_menu,
+    open_link,
+    picture_menu,
+    watch_messages,
+)
+
+NAME = "ReverseImageSearch"
+DESCRIPTION = "Searches the web for a picture in a message"
+CATEGORY = "Utility"
+HOW = "Right-click a picture"
+RESTART_NEEDED = False
+
+# a saved setting holds one of these names: don't rename or remove any
+ENGINES = {
+    "Google": "https://lens.google.com/uploadbyurl?url=",
+    "TinEye": "https://www.tineye.com/search?url=",
+    "Bing": "https://www.bing.com/images/search?view=detailv2&iss=sbi&q=imgurl:",
+    "Yandex": "https://yandex.com/images/search?rpt=imageview&url=",
+    "SauceNAO": "https://saucenao.com/search.php?url=",
+    "IQDB": "https://iqdb.org/?url=",
+    "trace.moe": "https://trace.moe/?url=",
+    "ImgOps": "https://imgops.com/start?url=",
+}
+LABELS = {"Google": "Google Lens"}
+SETTINGS = define_settings(
+    NAME,
+    {
+        "engine": {
+            "type": "select",
+            "label": "Search with",
+            "description": "The site that the entry under wyzcord uses",
+            "default": "Google",
+            "options": [(e, LABELS.get(e, e)) for e in ENGINES],
+        },
+    },
+)
+IMAGE_EXT = re.compile(r"\.(png|jpe?g|gif|webp|avif|bmp)(\?|$)", re.I)
+
+
+def encode(src):
+    """JavaScript's encodeURIComponent."""
+    return quote(src, safe="!'()*-._~")
+
+
+def first_picture(msg):
+    """In its files, then its embeds, or None."""
+    for a in msg.get("attachments") or []:
+        if not isinstance(a, dict) or not a.get("url"):
+            continue
+        if str(a.get("content_type", "")).startswith("image/") or a.get("width") or IMAGE_EXT.search(a["url"]):
+            return a["url"]
+    for e in msg.get("embeds") or []:
+        for key in ("image", "thumbnail"):
+            url = (e.get(key) or {}).get("url") if isinstance(e, dict) else None
+            if url:
+                return url
+    return None
+
+
+has_picture = Recent(5000)  # message id -> bool
+
+
+def search(engine, picture):
+    return None if open_link(ENGINES[engine] + encode(picture)) else "Couldn't open your browser."
+
+
+def search_with(engine):
+    return lambda _cid, _mid, picture: search(engine, picture)
+
+
+def menu_search(cid, mid):
+    msg, problem = fetch_message(cid, mid)
+    if problem:
+        return problem
+    picture = first_picture(msg)
+    if not picture:
+        return "That message has no pictures."
+    return search(SETTINGS.store.engine, picture)
+
+
+def note(msg):
+    mid = str(msg["id"])
+    has_picture[mid] = bool(first_picture(msg))
+    menu_update("message", mid)
+
+
+EVENTS, on_dispatch, on_response = watch_messages(note)
+
+
+message_menu(NAME, "search", "Search for This Picture", menu_search, icon="MagnifyingGlass", when=has_picture.get)
+for engine in ENGINES:
+    picture_menu(
+        NAME,
+        engine.lower(),
+        LABELS.get(engine, engine),
+        search_with(engine),
+        icon="MagnifyingGlass",
+        submenu="Search for This Picture",
+    )

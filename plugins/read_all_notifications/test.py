@@ -1,0 +1,216 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+import pathlib
+import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "tests"))
+from helpers import PATH, FakeApi, temp_xdg, wait_for
+
+temp_xdg()  # before the plugins load, so their native-*.txt go here
+from parity_common import ME, P, dispatch, menu, send, sent, set_setting, turn_on
+
+import account
+import hidden_channels
+from discord_data import OBFUSCATED
+
+
+def test_parity_read_all_notifications():
+    NAME = "ReadAllNotifications"
+    pl = P[NAME]
+    calls = []
+    pl.api = FakeApi(calls=calls, miss=(200, {}), fresh=True)
+    turn_on(NAME)
+    assert pl.SETTINGS.store.includeDMs is False
+
+    dispatch(
+        "READY",
+        {
+            "user": {"id": ME},
+            "guilds": [
+                {
+                    "id": "g",
+                    "channels": [
+                        {"id": "cat", "type": 4, "last_message_id": "99"},
+                        {"id": "c1", "type": 0, "last_message_id": "20"},
+                        {"id": "c2", "type": 0, "last_message_id": "5"},
+                        {"id": "v1", "type": 2, "last_message_id": "8"},
+                    ],
+                    "threads": [{"id": "t1", "type": 11, "last_message_id": "40", "member": {}}],
+                }
+            ],
+            "private_channels": [{"id": "d1", "type": 1, "last_message_id": "30"}],
+            "read_state": {
+                "entries": [
+                    {"id": "c1", "last_message_id": "10"},
+                    {"id": "c2", "last_message_id": "5"},
+                    {"id": "v1", "last_message_id": "1"},
+                    {"id": "t1", "last_message_id": "1"},
+                ]
+            },
+        },
+    )
+    dispatch("THREAD_CREATE", {"id": "t2", "type": 11, "guild_id": "g", "last_message_id": "50", "owner_id": "77"})
+    dispatch("THREAD_CREATE", {"id": "t3", "type": 11, "guild_id": "g", "last_message_id": "60", "owner_id": ME})
+    dispatch("MESSAGE_ACK", {"channel_id": "t3", "message_id": "60"})
+    dispatch("MESSAGE_CREATE", {"id": "61", "channel_id": "t3", "guild_id": "g", "author": {"id": "77"}})
+    assert sorted(c for c, _ in pl.unread()) == ["c1", "t1", "t3", "v1"], pl.unread()
+    dispatch("THREAD_UPDATE", {"id": "t3", "type": 11, "guild_id": "g", "thread_metadata": {"archived": True}})
+    assert sorted(c for c, _ in pl.unread()) == ["c1", "t1", "v1"]
+    dispatch("MESSAGE_ACK", {"channel_id": "v1", "message_id": "8"})
+
+    asked = menu("server", NAME, "all", "5")
+    assert asked.startswith("Mark 2 channels as read") and "Yes, Mark 2 Channels as Read" in asked, asked
+    assert not calls, "nothing is sent before the yes"
+    assert "2 channels" in menu("server", NAME, "all-yes", "5")
+    assert calls[0][1] == "/read-states/ack-bulk" and len(calls[0][2]["read_states"]) == 2
+    assert {r["channel_id"]: r["message_id"] for r in calls[0][2]["read_states"]} == {"c1": "20", "t1": "40"}
+    assert sum(1 for e, _ in sent if e == "MESSAGE_ACK") == 2
+    assert menu("server", NAME, "all", "5") == "Nothing unread."
+    set_setting(NAME, "includeDMs", True)
+    assert menu("server", NAME, "all", "5") == "Nothing unread.", "no read mark: Discord never said it's unread"
+    dispatch("MESSAGE_ACK", {"channel_id": "d1", "message_id": "29"})
+    assert "and DMs" in menu("server", NAME, "all", "5")
+    assert "1 channel" in menu("server", NAME, "all-yes", "5")
+    assert calls[-1][2]["read_states"][0]["channel_id"] == "d1"
+    dispatch("GUILD_DELETE", {"id": "g"})
+    dispatch("MESSAGE_CREATE", {"id": "70", "channel_id": "c1", "guild_id": "g", "author": {"id": "77"}})
+    assert pl.unread() == []
+
+    # A partial READY lists only channels with new messages, and a channel without a read mark is left alone.
+    import wyzcord_api
+
+    asked_for = []
+    wyzcord_api.api = FakeApi({}, asked_for, record=PATH, fresh=True)
+    set_setting(NAME, "includeDMs", False)
+    dispatch(
+        "READY",
+        {
+            "user": {"id": ME},
+            "guilds": [
+                {
+                    "id": "p",
+                    "data_mode": "partial",
+                    "partial_updates": {},
+                    "threads": [],
+                    "channel_updates": [{"id": f"70{i}", "last_message_id": "9"} for i in range(5)],
+                }
+            ],
+            "private_channels": [],
+            "read_state": {
+                "entries": [
+                    {"id": "700", "last_message_id": "3"},
+                    {"id": "701", "last_message_id": "0", "mention_count": 0},
+                    {"id": "702", "last_message_id": None, "mention_count": 2},
+                    {"id": "704", "last_message_id": "2"},
+                ]
+            },
+        },
+    )
+    assert pl.unread() == [("700", "9"), ("702", "9"), ("704", "9")], pl.unread()
+    send("POST", "/api/v9/channels/700/messages/9/ack", {"token": None})
+    assert [c for c, _ in pl.unread()] == ["702", "704"]
+    send("POST", "/api/v9/channels/700/messages/8/ack", {"manual": True, "mention_count": 0})
+    assert [c for c, _ in pl.unread()] == ["700", "702", "704"]
+    send("POST", "/api/v9/read-states/ack-bulk", {"read_states": [{"channel_id": "704", "message_id": "9"}]})
+    calls.clear()
+    asked = menu("server", NAME, "all", "5")
+    assert asked.startswith("Mark 2 channels as read"), asked
+    dispatch("MESSAGE_ACK", {"channel_id": "700", "message_id": "9"})
+    dispatch("MESSAGE_CREATE", {"id": "20", "channel_id": "702", "guild_id": "p", "author": {"id": "77"}})
+    assert menu("server", NAME, "all-yes", "5") == "Done: 1 channel now read."
+    assert [r for c in calls for r in c[2]["read_states"]] == [
+        {"channel_id": "702", "message_id": "9", "read_state_type": 0}
+    ]
+    assert pl.unread() == [("702", "20")]
+    assert asked_for == [], asked_for
+    print("ReadAllNotifications parity ok")
+
+    file, told = pl.FILE.path, []
+    pl.notify = told.append
+
+    def button():
+        return file.read_text(encoding="utf-8").split("\t")[1].strip()
+
+    assert button() == "Read All"
+    calls.clear()
+    assert pl.on_button("Sure?") is None and calls == []
+    assert pl.on_button("Read All").startswith("Mark 1 channel as read"), "the question"
+    assert button() == "Sure?" and calls == []
+    assert pl.on_button("Read All") is None and pl.on_button("Sure?") is None and calls == []
+    pl.question["since"] -= 2
+    pl.on_command("click Sure?")
+    assert wait_for(lambda: told == ["Done: 1 channel now read."]), told
+    assert button() == "Read All" and len(calls) == 1 and pl.unread() == []
+    assert pl.on_button("Read All") == "Nothing unread." and button() == "Read All"
+    dispatch("MESSAGE_CREATE", {"id": "30", "channel_id": "702", "guild_id": "p", "author": {"id": "77"}})
+    pl.ASK_FOR = 0.1
+    pl.on_button("Read All")
+    assert wait_for(lambda: button() == "Read All") and pl.question["ask"] is None and len(calls) == 1
+    print("ReadAllNotifications button ok")
+
+
+def test_another_account_and_closed_channels():
+    NAME = "ReadAllNotifications"
+    pl = P[NAME]
+    calls = []
+    pl.api = FakeApi(calls=calls, miss=(200, {}), fresh=True)
+    turn_on(NAME)
+
+    def log_in(uid, entries, partial=False, **flags):
+        data = {
+            "user": {"id": uid},
+            "guilds": [
+                {
+                    "id": "s",
+                    "channels": [
+                        {"id": c, "type": 0, "last_message_id": "9", "flags": flags.get(c, 0)} for c in ("801", "802")
+                    ]
+                    + [
+                        {"id": "803", "type": 0, "last_message_id": "9", "parent_id": "cat"},
+                        {"id": "cat", "type": 4, "flags": OBFUSCATED},
+                    ],
+                    "threads": [{"id": "804", "type": 11, "last_message_id": "9", "parent_id": "802"}],
+                }
+            ],
+            "read_state": {"entries": [{"id": c, "last_message_id": "1"} for c in entries], "partial": partial},
+        }
+        account.on_ready(data)
+        dispatch("READY", data)
+
+    def ids():
+        return sorted(c for c, _ in pl.unread())
+
+    try:
+        log_in(ME, ("801", "802", "803"))
+        assert ids() == ["801", "802", "803"]
+        log_in(ME, ("801",), partial=True)
+        assert ids() == ["801", "802", "803"], "only what changed"
+        log_in(ME, ("801",))
+        assert ids() == ["801"], "a full list replaces the old one"
+
+        assert menu("server", NAME, "all", "5").startswith("Mark 1 channel")
+        log_in("555", ("801", "802"), partial=True)
+        assert menu("server", NAME, "all-yes", "5") == "You changed accounts, so nothing was marked as read."
+        assert not calls and ids() == ["801", "802"]
+        turn_on()
+        log_in(ME, ("801",))
+        turn_on(NAME)
+        assert ids() == [], "logged in while the plugin was off"
+
+        log_in(ME, ("801", "802", "804"))
+        assert ids() == ["801", "802", "804"]
+        log_in(ME, ("801", "802", "804"), **{"802": OBFUSCATED})
+        assert ids() == ["801"], "neither a closed channel nor a thread in it"
+        listed, hidden_channels.listed = hidden_channels.listed, lambda: {"801": {}}
+        assert ids() == []
+        hidden_channels.listed = listed
+        assert menu("server", NAME, "all", "5").startswith("Mark 1 channel")
+        dispatch("CHANNEL_UPDATE", {"id": "801", "type": 0, "guild_id": "s", "flags": OBFUSCATED})
+        menu("server", NAME, "all-yes", "5")
+        assert not calls, "closed since the question"
+    finally:
+        account.me["id"] = ME
+
+
+if __name__ == "__main__":
+    test_parity_read_all_notifications()
+    test_another_account_and_closed_channels()

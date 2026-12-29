@@ -1,0 +1,152 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# wyzcord for macOS: starts the proxy, then a copy of Discord Phoenix with
+# DYLD_INSERT_LIBRARIES=wyzcord_mac.dylib.
+# Why a copy: Discord signs Phoenix with Apple's "hardened runtime", which refuses outside
+# libraries. So wyzcord copies Phoenix (an APFS clone, no extra disk space) and signs the copy ad
+# hoc, without it. Discord's own app is never changed.
+# Works in the bash 3.2 that macOS ships.
+set -euo pipefail
+
+SELF=$0
+while [ -L "$SELF" ]; do
+    link=$(readlink "$SELF")
+    case $link in /*) SELF=$link ;; *) SELF=$(dirname "$SELF")/$link ;; esac
+done
+WYZCORD_DIR=$(cd "$(dirname "$SELF")/.." && pwd)
+
+. "$WYZCORD_DIR/launchers/common.sh"
+COPIES=$DATA/phoenix
+
+if [ "${1:-}" = "settings" ]; then
+    echo "wyzcord: the settings window is Linux-only. Change settings in Discord: User Settings -> wyzcord Settings." >&2
+    exit 1
+fi
+
+phoenix_pids() { pgrep -u "$UID" -f "$COPIES/.*/Contents/MacOS/Discord" || true; }
+
+if [ "${1:-}" = "--proxy-daemon" ]; then
+    run_proxy_daemon
+fi
+
+if [ "${1:-}" = "--restart" ]; then
+    close_for_restart "${2:-}"
+    set --
+fi
+
+is_phoenix() {   # Phoenix has a Media Engine helper; the Electron Discord doesn't
+    local name
+    name=$(basename "$1" .app)
+    [ -x "$1/Contents/MacOS/$name" ] && [ -d "$1/Contents/Helpers/$name Helper (Media Engine).app" ]
+}
+app_version() { /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$1/Contents/Info.plist" 2>/dev/null; }
+
+find_phoenix() {
+    if [ -n "${WYZCORD_PHOENIX:-}" ]; then echo "${WYZCORD_PHOENIX%/}"; return; fi
+    local best="" bestv="" app v key name dir support="$HOME/Library/Application Support"
+    for key in $(discords_to_try "$support"); do
+        case $key in stable) name="Discord" ;; ptb) name="Discord PTB" ;; canary) name="Discord Canary" ;; esac
+        dir=$support/$(discord_data "$key")
+        # Discord downloads each version to its own folder
+        for app in "$dir"/phoenix-*/"$name.app" "$dir"/phoenix-*/*/"$name.app" \
+                   "/Applications/$name.app" "$HOME/Applications/$name.app"; do
+            is_phoenix "$app" || continue
+            v=$(app_version "$app") || continue
+            if [ -z "$best" ] || [ "$(printf '%s\n%s\n' "$bestv" "$v" | sort -t. -k1,1n -k2,2n -k3,3n | tail -1)" = "$v" ]; then
+                best=$app; bestv=$v
+            fi
+        done
+        [ -z "$best" ] || break
+    done
+    echo "$best"
+}
+
+PHX=$(find_phoenix)
+if [ -z "$PHX" ] || ! is_phoenix "$PHX"; then
+    leave_canary
+    if [ -z "$PHX" ] && [ -n "$(WYZCORD_CANARY=1 find_phoenix)" ]; then tell "$NO_CANARY"; exit 1; fi
+    tell "Discord Phoenix isn't installed. Get it from Discord first."
+    echo "        It downloads into ~/Library/Application Support/discord/phoenix-<version>. Or point WYZCORD_PHOENIX at its Discord.app." >&2
+    exit 1
+fi
+VERSION=$(app_version "$PHX")
+NAME=$(basename "$PHX" .app)   # Discord, or a test version: Discord PTB, Discord Canary
+case $NAME in *PTB) KEY=ptb ;; *Canary) KEY=canary ;; *) KEY=stable ;; esac
+
+PLACE=$COPIES/$VERSION
+[ $KEY = stable ] || PLACE=$PLACE-$KEY
+COPY=$PLACE/$NAME.app
+if [ ! -f "$PLACE/.ready" ]; then
+    echo "wyzcord: preparing Phoenix $VERSION (once per Discord update)"
+    rm -rf "$PLACE"
+    mkdir -p "$PLACE"
+    cp -Rc "$PHX" "$COPY" 2>/dev/null || cp -R "$PHX" "$COPY"   # -c: APFS clone
+    xattr -cr "$COPY" 2>/dev/null || true
+    # Discord's provisioning profile only fits Discord's own signature
+    rm -f "$COPY/Contents/embedded.provisionprofile"
+    # No hardened runtime, no entitlements: Discord's keychain and team ones only work with its
+    # certificate. Only the main app is signed again, its helpers keep Discord's signature.
+    codesign --force --sign - "$COPY"
+    touch "$PLACE/.ready"
+fi
+for old in "$COPIES"/*; do
+    if [ -d "$old" ] && [ "$old" != "$PLACE" ] && ! pgrep -f "$old/" >/dev/null; then rm -rf "$old"; fi
+done
+
+# wyzcord can't start, which must not keep anyone from Discord
+without_wyzcord() {
+    tell "wyzcord couldn't start, so Discord opens without it. Run the wyzcord installer to repair it. ($1)"
+    open "$PHX"
+    exit 0
+}
+
+DYLIB=$WYZCORD_DIR/macos/wyzcord_mac.dylib
+stale() {
+    local d=$WYZCORD_DIR f
+    for f in "$d"/macos/wyzcord_mac.c "$d"/macos/native_mac.c "$d"/macos/native_*.h "$d"/preload/wyzcord_native.c \
+             "$d"/preload/core/* "$d"/preload/ui/* "$d"/preload/native/* "$d"/plugins/*/native.*; do
+        [ "$f" -nt "$DYLIB" ] && return 0
+    done
+    return 1
+}
+# a release has no sources, and there `make` would only ask to install Xcode's tools
+if [ -f "$WYZCORD_DIR/macos/Makefile" ] && { [ ! -f "$DYLIB" ] || stale; }; then
+    make -s -C "$WYZCORD_DIR/macos" 2>/dev/null || true
+fi
+[ -f "$DYLIB" ] || without_wyzcord "$DYLIB is missing"
+
+[ -n "${WYZCORD_PHOENIX:-}" ] || move_shortcuts $KEY
+restart_stale_proxy
+start_proxy "$SELF" || without_wyzcord "See $DATA/proxy.log"
+
+CA=$DATA/mitmproxy/mitmproxy-ca-cert.pem
+for _ in $(seq 50); do [ -f "$CA" ] && break; sleep 0.1; done
+
+# The normal (Electron) Discord and Phoenix are the same app to macOS: while one runs, the other
+# hands over to it and quits.
+others() {
+    { pgrep -f "/$NAME\\.app/Contents/MacOS/$NAME( |\$)" 2>/dev/null || true; } | while read -r pid; do
+        ps -o command= -p "$pid" 2>/dev/null | grep -q "^$COPIES/" || echo "$pid"
+    done
+}
+PIDS=$(others)
+if [ -n "$PIDS" ]; then
+    echo "wyzcord: closing the normal Discord first"
+    kill $PIDS 2>/dev/null || true
+    for _ in $(seq 50); do [ -z "$(others)" ] && break; sleep 0.2; done
+fi
+
+if phoenix_running; then
+    tell "Discord is already open. If you can't see its window, quit it (Discord, Quit), then open wyzcord."
+    exit 1
+fi
+
+echo "wyzcord: starting Phoenix $VERSION"
+echo "        plugin log: $DATA/wyzcord.log   Phoenix output: $DATA/phoenix.log"
+# Not with nohup or env: macOS takes DYLD_INSERT_LIBRARIES away from whatever its own programs start.
+(
+    trap "" HUP
+    export DYLD_INSERT_LIBRARIES="$DYLIB" WYZCORD_PORT="$PORT" WYZCORD_CA="$CA"
+    exec "$COPY/Contents/MacOS/$NAME" "$@" >>"$DATA/phoenix.log" 2>&1 </dev/null
+) &
+disown 2>/dev/null || true

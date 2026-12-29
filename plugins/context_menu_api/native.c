@@ -1,0 +1,347 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Adds the plugins' entries to the right-click menu of a person, a server, a role, a group chat and
+// a channel (menu_entries.h). Addresses and layouts: native.addr.h.
+
+// Person   CM_USER gets the person's and server's ids. CM_ROWS is shared by several menus, so rows
+//          go in only when the return address is one of the person menu's calls.
+// Server   the rows are another type, with a string id. CM_SROWS adds the "wyzcord-menu" row,
+//          CM_SSUB gives a submenu's rows by id, CM_SELECT a row's click handler. Ours are
+//          "wyzcord-<slot>".
+// Role     CM_RMENU for a mention; CM_RPROFILE and CM_RDEPLOY for one in a profile (server 0:
+//          unknown)
+// Group    CM_GMENU, whose argument is the channel's id
+// Channel  CM_CMENU, for the server's list and not the overlay's. Hooked only if a plugin has an entry for it at start
+
+#include "../../preload/native/menu_entries.h"
+#include "native.addr.h"
+
+#define CM_NAME "ContextMenuAPI"
+#define CM_SITEM 0x4b0            // a server menu row
+#define CM_SSEPARATOR 4           // its first word for a separator
+#define CM_ID_PREFIX "wyzcord-"
+#define CM_GROUP_ID "wyzcord-menu"
+#define CM_ROW_ID 0x1a0           // a row's id (CM_SNEW writes it)
+#define CM_SUBMENU_AT 0x49f       // a row with a submenu: an arrow, and CM_SSUB's rows
+
+static const struct native_build *cm_b;
+static struct me_item_fns cm_fns;
+static uintptr_t cm_user_sites[2], cm_server_sites[2];
+
+// Whose menu is being built, 0 when none. UI thread only.
+static uint64_t cm_user, cm_guild;
+
+// The macOS stubs branch to these by name.
+#define CM_HOOK static __attribute__((used))
+
+typedef void *(*cm_user_fn)(void *out, uint64_t user, uint64_t has_guild, uint64_t guild, void *input, void *cx,
+    void *vtable);
+static cm_user_fn cm_orig_user;
+
+CM_HOOK void *cm_user_entry(void *out, uint64_t user, uint64_t has_guild, uint64_t guild, void *input, void *cx,
+    void *vtable) {
+    uint64_t was_user = cm_user, was_guild = cm_guild;
+    cm_user = user;
+    cm_guild = (has_guild & 1) ? guild : 0;
+    void *r = CALL_OUT(cm_orig_user, out, user, has_guild, guild, input, cx, vtable);
+    cm_user = was_user;
+    cm_guild = was_guild;
+    return r;
+}
+
+typedef void *(*cm_rows_fn)(void *out, void *items);
+static cm_rows_fn cm_orig_rows, cm_orig_srows;
+
+static int cm_from(const uintptr_t *sites, uintptr_t ret) {
+    return ret && (ret == sites[0] || ret == sites[1]);
+}
+
+CM_HOOK void *cm_rows(void *out, void *items) {
+    uintptr_t ret = (uintptr_t)__builtin_return_address(0);
+    if (cm_user && items && cm_from(cm_user_sites, ret))
+        me_add_menu_items((struct me_vec *)items, &cm_fns, ME_USER, CM_NAME, cm_user, cm_guild);
+    return CALL_OUT(cm_orig_rows, out, items);
+}
+
+typedef void *(*cm_snew_fn)(void *out, const char *id, size_t len, const void *label);
+
+// The last one too, as a submenu opens after its menu was built.
+static uint64_t cm_sguild, cm_last_sguild;
+
+typedef void *(*cm_sbuild_fn)(void *out, void *a, uint64_t guild, uint64_t flag, void *e);
+static cm_sbuild_fn cm_orig_sbuild;
+
+CM_HOOK void *cm_sbuild(void *out, void *a, uint64_t guild, uint64_t flag, void *e) {
+    uint64_t was = cm_sguild;
+    cm_sguild = cm_last_sguild = guild;
+    void *r = CALL_OUT(cm_orig_sbuild, out, a, guild, flag, e);
+    cm_sguild = was;
+    return r;
+}
+
+static int cm_server_row(uint8_t *row, const struct me_entry *e, const void *ctx) {
+    (void)ctx;
+    char id[24];
+    snprintf(id, sizeof id, CM_ID_PREFIX "%d", e->slot);
+    buf label;
+    text(label, e->label);
+    CALL_OUT((cm_snew_fn)NATIVE_AT(cm_b, CM_SNEW), row, id, strlen(id), label);
+    return 1;
+}
+
+// Or v->len. A short id is inline: a length byte, then the text.
+static size_t cm_find_row(const struct me_vec *v, const char *id) {
+    size_t n = strlen(id);
+    for (size_t i = 0; i < v->len && n < 24; i++) {
+        const uint8_t *row = v->ptr + i * CM_SITEM;
+        if (*(const uint64_t *)row != CM_SSEPARATOR && row[CM_ROW_ID] == n && !memcmp(row + CM_ROW_ID + 1, id, n))
+            return i;
+    }
+    return v->len;
+}
+
+static void cm_add_beside(struct me_vec *v, void (*grow)(void *)) {
+    me_reload();
+    me_when_reload();
+    for (size_t i = 0; i < me_n; i++) {
+        struct me_entry *e = &me_list[i];
+        if (e->kind != ME_SERVER || !e->by) continue;
+        size_t at = cm_find_row(v, e->by), before = v->len;
+        e->top = at < before ? 2 : 0;
+        static uint8_t row[CM_SITEM] __attribute__((aligned(16)));
+        if (!e->top || !me_applies(e, cm_sguild) || !cm_server_row(row, e, NULL)) continue;
+        me_push(v, row, CM_SITEM, grow);
+        me_move(v, before, at + 1, CM_SITEM);
+    }
+}
+
+static void cm_add_server_rows(struct me_vec *v) {
+    if (!v || !v->len || !cm_sguild || !native_on(CM_NAME)) return;
+    void (*grow)(void *) = (void (*)(void *))NATIVE_AT(cm_b, CM_SGROW);
+    me_manage = cm_find_row(v, "guild-settings") < v->len;
+    cm_add_beside(v, grow);
+    size_t under = me_count(ME_SERVER, cm_sguild, 0);
+    if (!under && !me_count(ME_SERVER, cm_sguild, 1)) return;
+    static uint8_t row[CM_SITEM] __attribute__((aligned(16)));
+    size_t before = v->len;
+    memset(row, 0, sizeof row);
+    *(uint64_t *)row = CM_SSEPARATOR;
+    me_push(v, row, CM_SITEM, grow);
+    me_rows(v, ME_SERVER, cm_sguild, 0, 1, NULL, CM_SITEM, grow, cm_server_row, NULL);
+    if (under) {
+        buf label;
+        text(label, ME_GROUP_LABEL);
+        CALL_OUT((cm_snew_fn)NATIVE_AT(cm_b, CM_SNEW), row, CM_GROUP_ID, sizeof CM_GROUP_ID - 1, label);
+        row[CM_SUBMENU_AT] = 1;
+        me_push(v, row, CM_SITEM, grow);
+    }
+    me_raise(v, before, CM_SITEM);
+}
+
+CM_HOOK void *cm_srows(void *out, void *items) {
+    uintptr_t ret = (uintptr_t)__builtin_return_address(0);
+    if (items && cm_from(cm_server_sites, ret)) cm_add_server_rows((struct me_vec *)items);
+    return CALL_OUT(cm_orig_srows, out, items);
+}
+
+typedef void *(*cm_ssub_fn)(void *out, void *self, void *x, const char *id, size_t len);
+static cm_ssub_fn cm_orig_ssub;
+
+CM_HOOK void *cm_ssub(void *out, void *self, void *x, const char *id, size_t len) {
+    if (id && len == sizeof CM_GROUP_ID - 1 && !memcmp(id, CM_GROUP_ID, len)) {
+        struct me_vec *v = out;
+        *v = (struct me_vec){0, ME_VEC_EMPTY, 0};
+        if (native_on(CM_NAME) && cm_last_sguild)
+            me_rows(v, ME_SERVER, cm_last_sguild, 0, 0, NULL, CM_SITEM, (void (*)(void *))NATIVE_AT(cm_b, CM_SGROW),
+                cm_server_row, NULL);
+        return out;
+    }
+    return CALL_OUT(cm_orig_ssub, out, self, x, id, len);
+}
+
+// Or -1. An id this short is inline: a length byte, then the text.
+static int cm_our_slot(const uint8_t *id) {
+    size_t n = sizeof CM_ID_PREFIX - 1;
+    if (!id || id[0] <= n || id[0] >= 24 || memcmp(id + 1, CM_ID_PREFIX, n)) return -1;
+    int slot = 0;
+    for (size_t i = 1 + n; i < 1u + id[0]; i++) {
+        if (id[i] < '0' || id[i] > '9' || slot > 1000) return -1;
+        slot = slot * 10 + (id[i] - '0');
+    }
+    return slot < me_nslots && me_slots[slot].kind == ME_SERVER ? slot : -1;
+}
+
+typedef void *(*cm_select_fn)(void *out, const uint64_t *guild, const uint8_t *id);
+static cm_select_fn cm_orig_select;
+
+CM_HOOK void *cm_select(void *out, const uint64_t *guild, const uint8_t *id) {
+    int slot = cm_our_slot(id);
+    if (slot >= 0) {
+        uint64_t g = guild ? *guild : 0;
+        struct me_rc *rc = g ? me_rc_new(me_slots[slot].plugin, me_slots[slot].action, CM_NAME, ME_SERVER, g, 0)
+                             : NULL;
+        if (rc) {
+            ((uint64_t *)out)[0] = 0;
+            ((void **)out)[1] = rc;
+            ((const void **)out)[2] = &ME_VTABLE;
+            return out;
+        }
+    }
+    return CALL_OUT(cm_orig_select, out, guild, id);
+}
+
+typedef void *(*cm_rmenu_fn)(void *out, uint64_t has_guild, uint64_t guild, uint64_t role, void *e, void *f,
+    void *g);
+static cm_rmenu_fn cm_orig_rmenu;
+
+static void cm_add_role_rows(struct me_vec *v, uint64_t role, uint64_t guild) {
+    if (v && role && v->cap <= ((size_t)1 << 48))   // None is a first word of -1
+        me_add_menu_items(v, &cm_fns, ME_ROLE, CM_NAME, role, guild);
+}
+
+CM_HOOK void *cm_rmenu(void *out, uint64_t has_guild, uint64_t guild, uint64_t role, void *e, void *f, void *g) {
+    void *r = CALL_OUT(cm_orig_rmenu, out, has_guild, guild, role, e, f, g);
+    cm_add_role_rows((struct me_vec *)out, role, (has_guild & 1) ? guild : 0);
+    return r;
+}
+
+// The closure that makes the menu takes the role's id out of its Option, so read it first. The rows
+// go in when it passes its Vec to the shared deploy.
+static uint64_t cm_prole;
+static uintptr_t cm_rprofile_site;
+
+typedef void *(*cm_rprofile_fn)(void *self, void *a, void *b, void *c);
+static cm_rprofile_fn cm_orig_rprofile;
+
+static void *cm_rprofile(void *self, void *a, void *b, void *c) {
+    uint64_t was = cm_prole;
+    void **opt = self ? *(void ***)self : NULL;   // &Option<&u64>
+    const uint64_t *id = opt ? (const uint64_t *)opt[0] : NULL;
+    cm_prole = id ? *id : 0;
+    void *r = cm_orig_rprofile(self, a, b, c);
+    cm_prole = was;
+    return r;
+}
+
+#if NATIVE_WINDOWS
+typedef void *(*cm_rdeploy_fn)(void *cx, void *title, float x, float y, void *vec, void *e);
+static cm_rdeploy_fn cm_orig_rdeploy;
+
+static void *cm_rdeploy(void *cx, void *title, float x, float y, void *vec, void *e) {
+    if (cm_prole && (uintptr_t)__builtin_return_address(0) == cm_rprofile_site)
+        cm_add_role_rows((struct me_vec *)vec, cm_prole, 0);
+    return cm_orig_rdeploy(cx, title, x, y, vec, e);
+}
+#else
+typedef void *(*cm_rdeploy_fn)(void *cx, void *title, void *vec, void *e, float x, float y);
+static cm_rdeploy_fn cm_orig_rdeploy;
+
+static void *cm_rdeploy(void *cx, void *title, void *vec, void *e, float x, float y) {
+    if (cm_prole && (uintptr_t)__builtin_return_address(0) == cm_rprofile_site)
+        cm_add_role_rows((struct me_vec *)vec, cm_prole, 0);
+    return cm_orig_rdeploy(cx, title, vec, e, x, y);
+}
+#endif
+
+typedef void *(*cm_gmenu_fn)(void *out, uint64_t channel, void *cx);
+static cm_gmenu_fn cm_orig_gmenu;
+
+CM_HOOK void *cm_gmenu(void *out, uint64_t channel, void *cx) {
+    void *r = CALL_OUT(cm_orig_gmenu, out, channel, cx);
+    if (channel) me_add_menu_items((struct me_vec *)out, &cm_fns, ME_GROUP, CM_NAME, channel, 0);
+    return r;
+}
+
+#define CM_LIST_MENU "ChannelListVoiceChannelContextMenu"
+typedef void *(*cm_cmenu_fn)(void *out, uint64_t channel, const char *name, size_t len, void *window, void *cx);
+static cm_cmenu_fn cm_orig_cmenu;
+
+CM_HOOK void *cm_cmenu(void *out, uint64_t channel, const char *name, size_t len, void *window, void *cx) {
+    void *r = CALL_OUT(cm_orig_cmenu, out, channel, name, len, window, cx);
+    if (channel && name && len == sizeof CM_LIST_MENU - 1 && !memcmp(name, CM_LIST_MENU, len))
+        me_add_menu_items((struct me_vec *)out, &cm_fns, ME_CHANNEL, CM_NAME, channel, 0);
+    return r;
+}
+
+#if NATIVE_MAC
+// Every hooked function here returns through x8. The stubs branch, so the C functions see Phoenix's
+// return address (cm_rows and cm_srows check it).
+ME_X8_STUB(wyzcord_cm_user_entry_stub, cm_user_entry);
+ME_X8_STUB(wyzcord_cm_rmenu_stub, cm_rmenu);
+ME_X8_STUB(wyzcord_cm_rows_stub, cm_rows);
+ME_X8_STUB(wyzcord_cm_srows_stub, cm_srows);
+ME_X8_STUB(wyzcord_cm_sbuild_stub, cm_sbuild);
+ME_X8_STUB(wyzcord_cm_ssub_stub, cm_ssub);
+ME_X8_STUB(wyzcord_cm_select_stub, cm_select);
+ME_X8_STUB(wyzcord_cm_gmenu_stub, cm_gmenu);
+ME_X8_STUB(wyzcord_cm_cmenu_stub, cm_cmenu);
+#define CM_D(name) ((void *)wyzcord_cm_##name##_stub)
+#else
+#define CM_D(name) ((void *)cm_##name)
+#endif
+
+static void cm_install_roles(const struct native_build *b) {
+    if (!b->fn[CM_RMENU].addr || !b->fn[CM_RDEPLOY].addr || !b->data[CMD_RPROFILE_SITE].addr) return;
+    cm_rprofile_site = base + b->data[CMD_RPROFILE_SITE].addr + b->data[CMD_RPROFILE_SITE].len;
+    cm_orig_rmenu = (cm_rmenu_fn)native_hook(b, CM_RMENU, CM_D(rmenu));
+    cm_orig_rdeploy = (cm_rdeploy_fn)native_hook(b, CM_RDEPLOY, (void *)cm_rdeploy);
+    if (cm_orig_rdeploy) cm_orig_rprofile = (cm_rprofile_fn)native_hook(b, CM_RPROFILE, (void *)cm_rprofile);
+    if (!cm_orig_rmenu) fprintf(stderr, "[wyzcord] " CM_NAME ": couldn't hook the role mention menu\n");
+    if (!cm_orig_rprofile) fprintf(stderr, "[wyzcord] " CM_NAME ": couldn't hook the profile role menu\n");
+    if (cm_orig_rmenu && cm_orig_rprofile) LOG(CM_NAME ": hooked the role menus\n");
+}
+
+static int cm_wants(int kind) {
+    me_reload();
+    for (size_t i = 0; i < me_n; i++)
+        if (me_list[i].kind == kind) return 1;
+    return 0;
+}
+
+static void cm_install(const struct native_build *b) {
+    cm_b = b;
+    cm_fns.props = (void *)NATIVE_AT(b, CM_PROPS);
+    cm_fns.with_id = (void *)NATIVE_AT(b, CM_WITH_ID);
+    cm_fns.with_icon = (void *)NATIVE_AT(b, CM_WITH_ICON);
+    cm_fns.grow = (void *)NATIVE_AT(b, CM_GROW);
+    // return addresses: right after each call instruction
+    cm_user_sites[0] = base + b->data[CMD_USER_SITE].addr + b->data[CMD_USER_SITE].len;
+    cm_user_sites[1] = base + b->data[CMD_DM_SITE].addr + b->data[CMD_DM_SITE].len;
+    cm_server_sites[0] = base + b->data[CMD_SERVER_SITE].addr + b->data[CMD_SERVER_SITE].len;
+    if (b->data[CMD_SERVER_SITE2].addr)
+        cm_server_sites[1] = base + b->data[CMD_SERVER_SITE2].addr + b->data[CMD_SERVER_SITE2].len;
+
+    cm_orig_rows = (cm_rows_fn)native_hook(b, CM_ROWS, CM_D(rows));
+    if (cm_orig_rows) cm_orig_user = (cm_user_fn)native_hook(b, CM_USER, CM_D(user_entry));
+    if (!cm_orig_rows || !cm_orig_user) fprintf(stderr, "[wyzcord] " CM_NAME ": couldn't hook the person menu\n");
+    else LOG(CM_NAME ": hooked the person menu\n");
+
+    cm_orig_select = (cm_select_fn)native_hook(b, CM_SELECT, CM_D(select));
+    if (cm_orig_select) cm_orig_ssub = (cm_ssub_fn)native_hook(b, CM_SSUB, CM_D(ssub));
+    if (cm_orig_ssub) cm_orig_sbuild = (cm_sbuild_fn)native_hook(b, CM_SBUILD, CM_D(sbuild));
+    if (cm_orig_sbuild) cm_orig_srows = (cm_rows_fn)native_hook(b, CM_SROWS, CM_D(srows));
+    if (!cm_orig_select || !cm_orig_srows) fprintf(stderr, "[wyzcord] " CM_NAME ": couldn't hook the server menu\n");
+    else LOG(CM_NAME ": hooked the server menu\n");
+
+    cm_install_roles(b);
+
+    if (b->fn[CM_VIEWER].addr && b->fn[CM_VIEWER_MAP].addr) {
+        me_viewer = (viewer_open_fn)NATIVE_AT(b, CM_VIEWER);
+        me_viewer_map = (viewer_map_fn)NATIVE_AT(b, CM_VIEWER_MAP);
+    }
+
+    if (b->fn[CM_GMENU].addr) {
+        cm_orig_gmenu = (cm_gmenu_fn)native_hook(b, CM_GMENU, CM_D(gmenu));
+        if (!cm_orig_gmenu) fprintf(stderr, "[wyzcord] " CM_NAME ": couldn't hook the group chat menu\n");
+        else LOG(CM_NAME ": hooked the group chat menu\n");
+    }
+
+    if (b->fn[CM_CMENU].addr && cm_wants(ME_CHANNEL)) {
+        cm_orig_cmenu = (cm_cmenu_fn)native_hook(b, CM_CMENU, CM_D(cmenu));
+        if (!cm_orig_cmenu) fprintf(stderr, "[wyzcord] " CM_NAME ": couldn't hook the channel menu\n");
+        else LOG(CM_NAME ": hooked the channel menu\n");
+    }
+}
+
+NATIVE_PLUGIN(context_menu_api, "ContextMenuAPI", CM_BUILDS, CM_NFN, CMD_NDATA, cm_install);
+#undef NATIVE_PLUGINS
+#define NATIVE_PLUGINS (&context_menu_api)

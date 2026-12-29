@@ -1,0 +1,105 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Sends your messages as @silent (SUPPRESS_NOTIFICATIONS). It turns itself off after one message, so it can't be
+forgotten. A message sent while the bell is lit is always silent. Phoenix sends a message again if no answer comes;
+that one stays silent too."""
+
+import re
+
+from host import config
+from wyzcord_api import NEW_POST, SEND_MESSAGE, SUPPRESS_NOTIFICATIONS, define_settings, json_body, set_json_body
+
+NAME = "SilentMessages"
+DESCRIPTION = "Sends your next message without a notification"
+HOW = None
+CATEGORY = "Chat"
+NATIVE = True
+PARTLY_NATIVE = True
+RESTART_NEEDED = False
+SETUP = "click the bell in the chat bar"
+
+OPENED_OR_TYPED = re.compile(r"^/channels/(\d+)/(messages|typing)$")
+
+
+def switched(on):
+    state["here"] = False
+    if on and "autoDisable" not in config(NAME):  # so kept_on() can tell this switch from an old one
+        SETTINGS.set("autoDisable", SETTINGS.store.autoDisable)
+
+
+def kept_on():
+    """Who had it on before v0.2.3, when it didn't turn itself off, keeps that."""
+    if "autoDisable" not in config(NAME):
+        SETTINGS.set("autoDisable", False)
+    return not SETTINGS.store.autoDisable
+
+
+SETTINGS = define_settings(
+    NAME,
+    {
+        "silent": {
+            "type": "bool",
+            "label": "Send silently",
+            "description": "Sends your next message without a sound or notification",
+            "default": False,
+            "on_change": switched,
+        },
+        "persistState": {
+            "type": "bool",
+            "label": "Stay on between channels",
+            "description": "Keeps the switch as it is when you change channel",
+            "default": True,
+        },
+        "autoDisable": {
+            "type": "bool",
+            "label": "Turn off after one",
+            "description": "Switches off again after one silent message, or stays on when this is off",
+            "default": True,
+        },
+    },
+)
+
+# the channel opened last, was it used since the switch, and the last silent message
+state = {"channel": None, "here": False, "nonce": None}
+
+
+def note_channel(cid, opened):
+    """Without persistState the switch goes off once you leave its channel. Phoenix asks for a channel's messages only the
+    first time, so typing in another one counts too, if the switch was used where you were."""
+    if cid != state["channel"]:
+        left = state["here"] or opened
+        state["channel"] = cid
+        if left and SETTINGS.store.silent and not SETTINGS.store.persistState:
+            SETTINGS.set("silent", False)
+    state["here"] = True
+
+
+def on_request(req):
+    post = NEW_POST.match(req.wyzcord_path)
+    m = post or SEND_MESSAGE.match(req.wyzcord_path)
+    if req.method != "POST" or not m:
+        seen = OPENED_OR_TYPED.match(req.wyzcord_path)
+        if seen:
+            note_channel(seen[1], seen[2] == "messages")
+        return
+    state.update(channel=m[1], here=True)
+    if not (SETTINGS.store.silent or state["nonce"]):
+        return
+    body = json_body(req)
+    message = body.get("message") if post and isinstance(body, dict) else body
+    if not isinstance(message, dict):
+        return  # a thread without a message, for example
+    nonce = message.get("nonce")
+    if nonce is None or nonce != state["nonce"]:  # not the same one again
+        if not SETTINGS.store.silent:
+            return
+        if not kept_on():
+            SETTINGS.set("silent", False)
+        state["nonce"] = nonce
+    if not (message.get("flags") or 0) & SUPPRESS_NOTIFICATIONS:
+        message["flags"] = (message.get("flags") or 0) | SUPPRESS_NOTIFICATIONS
+        set_json_body(req, body)
+
+
+def on_command(args):
+    if args in ("on", "off"):
+        SETTINGS.set("silent", args == "on")

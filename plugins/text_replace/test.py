@@ -1,0 +1,107 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""TextReplace: the Rules setting, and rules stored by older versions."""
+
+import pathlib
+import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "tests"))
+from parity_common import P, send, set_setting, turn_on
+
+import wyzcord_api
+
+
+def test_parity_text_replace():
+    N = "TextReplace"
+    tr = P[N]
+
+    MSG = "/api/v9/channels/9/messages"
+
+    def rules(string=(), regex=()):
+        def mk(r):
+            r = dict(r) if isinstance(r, dict) else {"find": r[0], "replace": r[1]}
+            return {"name": "", "onlyIfIncludes": "", "id": "x", **r}
+
+        wyzcord_api.save_config(N, {"stringRules": [mk(r) for r in string], "regexRules": [mk(r) for r in regex]})
+
+    def sent_text(text, path=MSG, method="POST"):
+        return send(method, path, {"content": text})[1]["content"]
+
+    turn_on(N)
+
+    assert sent_text("  hi  ") == "hi"
+
+    wyzcord_api.save_config(N, {"rules": [["brb", "be right back"], ["", "x"], "junk"]})
+    assert sent_text("brb") == "be right back"
+    wyzcord_api.save_config(N, {"rules": [["b", "c"]], "stringRules": [{"find": "a", "replace": "b"}, None]})
+    assert sent_text("a") == "c"
+    wyzcord_api.save_config(N, {"rules": [["brb", "be right back"]]})
+
+    assert sent_text("brb, BRB! abrbc") == "be right back, BRB! abe right backc"
+    rules([(" u ", " you ")])
+    assert sent_text("u ok u") == "you ok you"
+    assert sent_text("menu up") == "menu up"
+    assert sent_text("u\nu u") == "u\nu you", "a new line is not a space"
+    rules([(" u", " you"), ("ok ", "fine ")])
+    assert sent_text("u up ok") == "you youp fine"
+    rules([("  ", " ")])
+    assert sent_text("a  b") == "a b"
+    rules([(" u ", " you ")], [("/^you$/", "me")])
+    assert sent_text("u") == "me", "the next rule sees no spaces left over at the edges"
+    # $1 stays literal (no groups)
+    rules([("a", "1\\n2"), ("b", "[$&]"), ("c", "$$"), ("d", "$1")])
+    assert sent_text("abcd") == "1\n2[b]$$1"
+    rules([{"find": "x", "replace": "y", "onlyIfIncludes": "go"}, ("go", "stop")])
+    assert sent_text("x go") == "y stop"
+    assert sent_text("x no") == "x no"
+    rules([("cat", "dog")], [("/dog/g", "wolf")])
+    assert sent_text("cat") == "wolf"
+
+    rules(regex=[("/a/", "b")])
+    assert sent_text("aaa") == "baa"
+    rules(regex=[("a", "b")])
+    assert sent_text("aaa") == "bbb"
+    rules(regex=[("/A/gi", "b")])
+    assert sent_text("aAa") == "bbb"
+    rules(regex=[(r"/(\w+)@(\w+)/g", "$2 at $1 ($&) $$ $3")])
+    assert sent_text("me@host") == "host at me (me@host) $ $3"
+    rules(regex=[(r"/(?<word>\w+)!/g", "<$<word>>")])
+    assert sent_text("hi! yo!") == "<hi> <yo>"
+    rules(regex=[(r"/\bu\b/g", "you")])
+    assert sent_text("u and menu, u") == "you and menu, you"
+    rules(regex=[(r"/\d+/g", "#")])
+    assert sent_text("a1b22 ٣") == "a#b# ٣"  # JS \d is ASCII only
+    rules(regex=[("/^x$/m", "y")])
+    assert sent_text("a\nx\nb") == "a\ny\nb"
+    rules(regex=[("/x$/", "y")])
+    assert sent_text("x\nx") == "x\ny"  # $ without m: end of input only
+    rules(regex=[("/a/y", "b")])
+    assert sent_text("aab") == "bab" and sent_text("ba") == "ba"
+    rules(regex=[("/a/gy", "b")])
+    assert sent_text("aaba") == "bbba"
+    rules(regex=[("/x/g", "1\\n2"), ("/(/g", "bad"), ("/[^]/g", "?")])
+    assert sent_text("x") == "???"
+    lines = []
+    real_log, tr.log_line = tr.log_line, lines.append
+    try:
+        assert sent_text("secret") == "??????"
+    finally:
+        tr.log_line = real_log
+    assert len(lines) == 1 and "rule 2" in lines[0] and "secret" not in lines[0], lines
+    assert send("POST", MSG, {"content": ""})[1]["content"] == ""
+    rules(regex=[{"find": "/o/g", "replace": "0", "onlyIfIncludes": "leet"}])
+    assert sent_text("leet foo") == "leet f00" and sent_text("foo") == "foo"
+
+    rules([("brb", "be right back")])
+    assert sent_text("brb", MSG + "/77", "PATCH") == "brb"
+    assert sent_text("brb") == "be right back"
+
+    rules([("way", "road")])
+    set_setting(N, "replacements", "brb => be right back; omw=>on my way;; no arrow; ` u ` => ` you `")
+    assert sent_text("brb, omw u ok") == "be right back, on my road you ok"
+    set_setting(N, "replacements", "")
+    assert sent_text("brb") == "brb"
+    print("TextReplace parity ok")
+
+
+if __name__ == "__main__":
+    test_parity_text_replace()

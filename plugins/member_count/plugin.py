@@ -1,0 +1,262 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Parts are based on Vencord's MemberCount (MemberCount.tsx), GPL-3.0-or-later,
+# Copyright (c) 2024 Vendicated and contributors.
+# Other parts are based on Sunbird's member-count/src/lib.rs (github.com/sunbird-tools/sunbird), by the Sunbird
+# contributors, EUPL-1.2, shared here under GPL-3.0. Changed for wyzcord, December 2026.
+"""Online and all members of a server above its member list, and who is in voice, from what Discord sends Phoenix
+anyway. A channel's own list may leave people out, so its online count is that list's. For a server you haven't opened,
+Discord sends no online count: its tooltip asks for them, for all your servers at once."""
+
+import threading
+import time
+
+import chat_rows
+import wyzcord_guilds
+from wyzcord_api import api, define_settings, server_menu
+
+NAME = "MemberCount"
+DESCRIPTION = "Counts a server's members, in total and online, above the member list"
+CATEGORY = "Servers & Members"
+HOW = None
+NATIVE = True
+PARTLY_NATIVE = True
+RESTART_NEEDED = False
+
+FILE = chat_rows.ChatFile("member-count")
+OWN_LIST = 1 << 63  # a channel's line in the file; its bare id can be its server's
+
+
+def _write(_value=None):
+    with lock:
+        write()
+
+
+SETTINGS = define_settings(
+    NAME,
+    {
+        "memberList": {
+            "type": "bool",
+            "label": "Member list",
+            "description": "Shows the counts above the member list",
+            "default": True,
+        },
+        "toolTip": {
+            "type": "bool",
+            "label": "Server tooltips",
+            "description": "Shows the counts when the mouse is on a server's icon",
+            "default": True,
+        },
+        "voiceActivity": {
+            "type": "bool",
+            "label": "People in voice",
+            "description": "Adds how many people are in voice channels, above the member list",
+            "default": True,
+            "on_change": _write,
+        },
+    },
+)
+
+lock = threading.RLock()
+total = {}  # server id -> members
+online = {}  # server id -> members online
+lists = {}  # server id -> {list id: online}
+list_of = {}  # channel id -> (server id, list id)
+opened = {}  # server id -> the channels Phoenix last asked the lists of
+waiting = {}  # server id -> a channel whose list has just been asked for
+threads = {}  # thread id -> {user id: online}
+asked = set()  # servers looked up
+LIST_AGE = 300.0  # seconds before the list of your servers is asked for again
+listed = {"at": -1e9, "failed": False}
+list_lock = threading.Lock()  # a second lookup waits for the first one's answer
+
+OFFLINE = (None, "offline", "invisible")
+
+
+def text(n, unknown="-"):
+    return f"{n:,}" if isinstance(n, int) else unknown
+
+
+def write():
+    changed = False
+    voice = wyzcord_guilds.voice_counts() if SETTINGS.store.voiceActivity else {}
+    for gid in set(total) | set(online):
+        changed |= FILE.set(gid, " ".join(text(d.get(gid)) for d in (online, total, voice)))
+    own = {cid: lists.get(gid, {}).get(lid) for cid, (gid, lid) in list_of.items()}
+    own.update((tid, sum(people.values())) for tid, people in threads.items())
+    for cid, n in own.items():
+        changed |= FILE.set(int(cid) | OWN_LIST, None if n is None else text(n))
+    if changed:
+        FILE.write()
+
+
+def forget(gid):
+    for d in (total, online, lists, opened, waiting):
+        d.pop(gid, None)
+    FILE.set(gid, None)
+    for cid in [c for c, (g, _l) in list_of.items() if g == gid]:
+        del list_of[cid]
+        FILE.set(int(cid) | OWN_LIST, None)
+
+
+def note_total(g):
+    if isinstance(g, dict) and g.get("id") and isinstance(g.get("member_count"), int):
+        total[str(g["id"])] = g["member_count"]
+
+
+def note_list(d):
+    gid, lid = str(d.get("guild_id")), str(d.get("id"))
+    if isinstance(d.get("member_count"), int):
+        total[gid] = d["member_count"]
+    if isinstance(d.get("online_count"), int):
+        online[gid] = d["online_count"]
+    groups = d.get("groups")
+    if isinstance(groups, list):
+        lists.setdefault(gid, {})[lid] = sum(
+            g.get("count") or 0 for g in groups if isinstance(g, dict) and g.get("id") != "offline"
+        )
+    # a whole list comes only as the answer to being asked for one
+    if any(isinstance(op, dict) and op.get("op") == "SYNC" for op in d.get("ops") or []) and gid in waiting:
+        list_of[waiting.pop(gid)] = (gid, lid)
+
+
+def is_online(m):
+    return (m.get("presence") or {}).get("status") not in OFFLINE
+
+
+def note_thread(d):
+    """THREAD_MEMBER_LIST_UPDATE has everyone in an open thread, THREAD_MEMBERS_UPDATE who came and left."""
+    tid = str(d.get("thread_id") or d.get("id"))
+    if "thread_id" in d:
+        threads[tid] = {}
+    if tid not in threads:
+        return
+    for m in (d.get("members") or []) + (d.get("added_members") or []):
+        if isinstance(m, dict) and m.get("user_id"):
+            threads[tid][str(m["user_id"])] = is_online(m)
+    for uid in d.get("removed_member_ids") or []:
+        threads[tid].pop(str(uid), None)
+
+
+def on_send(op, d):
+    """Op 37 names the channels whose member lists Phoenix wants."""
+    servers = d.get("subscriptions") if op == 37 and isinstance(d, dict) else None
+    if not isinstance(servers, dict):
+        return False
+    with lock:
+        for gid, what in servers.items():
+            channels = what.get("channels") if isinstance(what, dict) else None
+            if isinstance(channels, dict):
+                new = [c for c in channels if c not in opened.get(gid, ())]
+                opened[gid] = set(channels)
+                if len(new) == 1:
+                    waiting[gid] = new[0]
+                elif new:
+                    waiting.pop(gid, None)
+    return False
+
+
+EVENTS = (
+    "READY",
+    "GUILD_CREATE",
+    "GUILD_DELETE",
+    "GUILD_MEMBER_LIST_UPDATE",
+    "THREAD_MEMBER_LIST_UPDATE",
+    "THREAD_MEMBERS_UPDATE",
+    "PRESENCE_UPDATE",
+    "READY_SUPPLEMENTAL",
+    "VOICE_STATE_UPDATE",
+    "PASSIVE_UPDATE_V1",
+    "PASSIVE_UPDATE_V2",
+)
+
+
+def on_dispatch(event, data):
+    if event not in EVENTS or not isinstance(data, dict):
+        return False
+    with lock:
+        if event == "READY":
+            opened.clear()
+            waiting.clear()
+            threads.clear()
+            for g in data.get("guilds") or []:
+                note_total(g)
+        elif event == "GUILD_CREATE":
+            note_total(data)
+        elif event == "GUILD_DELETE":
+            if data.get("id") and not data.get("unavailable"):
+                forget(str(data["id"]))
+                FILE.write()
+        elif event == "GUILD_MEMBER_LIST_UPDATE":
+            note_list(data)
+        elif event in ("THREAD_MEMBER_LIST_UPDATE", "THREAD_MEMBERS_UPDATE"):
+            note_thread(data)
+        elif event == "PRESENCE_UPDATE":
+            uid = str((data.get("user") or {}).get("id") or data.get("user_id"))
+            mine = [people for people in threads.values() if uid in people]
+            if not mine:
+                return False
+            for people in mine:
+                people[uid] = data.get("status") not in OFFLINE
+        write()
+    return False
+
+
+def look_up(gid):
+    """(status, server)"""
+    status, g = api("GET", f"/guilds/{gid}?with_counts=true")
+    if status == 200 and isinstance(g, dict):
+        with lock:
+            if isinstance(g.get("approximate_member_count"), int):
+                total.setdefault(gid, g["approximate_member_count"])
+            if isinstance(g.get("approximate_presence_count"), int):
+                online[gid] = g["approximate_presence_count"]
+            write()
+    return status, g
+
+
+def look_up_all():
+    """Every server's counts in one answer."""
+    listed["at"] = time.monotonic()
+    status, servers = api("GET", "/users/@me/guilds?with_counts=true")
+    listed["failed"] = status == 0 or status == 429 or status >= 500
+    if status != 200 or not isinstance(servers, list):
+        return
+    with lock:
+        for g in servers:
+            if isinstance(g, dict) and g.get("id"):
+                for d, key in ((total, "approximate_member_count"), (online, "approximate_presence_count")):
+                    if isinstance(g.get(key), int):
+                        d.setdefault(str(g["id"]), g[key])  # what Discord sent since is newer
+        write()
+
+
+def look(gid):
+    """By itself only if the list doesn't have it."""
+    with list_lock:
+        if gid not in online and time.monotonic() - listed["at"] > LIST_AGE:
+            look_up_all()
+        if gid not in online and not listed["failed"]:
+            look_up(gid)
+
+
+def on_command(args):
+    """ "count <server id>": a server on screen whose online count Discord didn't send."""
+    gid = args.removeprefix("count ")
+    if not gid.isdigit() or gid in online or gid in asked:
+        return
+    asked.add(gid)
+    threading.Thread(target=look, args=(gid,), daemon=True, name="wyzcord-count").start()
+
+
+def count(gid):
+    status, g = look_up(gid)
+    if status != 200 or not isinstance(g, dict):
+        return "Couldn't read the server ({}).".format(status or "no answer")
+    return "{}: {} online, {} members".format(
+        g.get("name"),
+        text(g.get("approximate_presence_count"), "?"),
+        text(g.get("approximate_member_count"), "?"),
+    )
+
+
+server_menu(NAME, "count", "Count Members", count)

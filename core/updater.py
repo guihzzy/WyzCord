@@ -1,0 +1,877 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""wyzcord's auto-updater. Linux and macOS build a new copy beside the old one and swap the two; on Windows
+windows/wyzcord.py runs the setup at the next start. A git checkout waits for a click (git_update.py). A download has
+to match SHA256SUMS."""
+
+import contextlib
+import hashlib
+import html
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import threading
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+import paths
+
+REPO = "guihzzy/WyzCord"
+API = f"https://api.github.com/repos/{REPO}/releases/latest"  # never a pre-release
+API_ALL = f"https://api.github.com/repos/{REPO}/releases?per_page=30"
+API_COMMIT = f"https://api.github.com/repos/{REPO}/commits/main"
+ZIP_MAIN = f"https://github.com/{REPO}/archive/refs/heads/main.zip"
+CHECK_EVERY = 30 * 60
+SOON = 300  # seconds between two checks nobody asked for
+
+FROZEN = getattr(sys, "frozen", False)
+# on Windows the proxy runs from the install folder's proxy\ subfolder
+_EXE_DIR = Path(sys.executable).resolve().parent
+ROOT = (_EXE_DIR.parent if _EXE_DIR.name == "proxy" else _EXE_DIR) if FROZEN else Path(__file__).resolve().parent.parent
+BUNDLE = Path(getattr(sys, "_MEIPASS", ROOT))  # holds VERSION in a PyInstaller build
+
+DATA = paths.program_data_dir()
+UPDATE_DIR = DATA / "update"
+BLOCKED = UPDATE_DIR / "blocked.txt"  # the version whose setup Windows refused to start
+PENDING = UPDATE_DIR / "pending.json"  # Windows: {"version": "0.1.3", "installer": "..."}
+REPAIRED = UPDATE_DIR / "repaired.txt"  # the version whose setup ran again, see start_repair()
+OPENED = UPDATE_DIR / "opened"  # the launchers touch it each time someone opens Discord
+LAST_CHECK = UPDATE_DIR / "last-check.json"  # {"at": seconds, "latest": "0.1.3"}
+
+hooks = {
+    "enabled": lambda: True,
+    "test_versions": lambda: False,
+    "notify": lambda text, *button: None,  # button: ((label, function), what to do without it)
+    "restart": lambda: None,
+    "changed": lambda: None,  # redraws the About tab
+    "log": None,
+}
+
+RUNNING = None  # the version this process started with
+
+status = {"state": "checking", "latest": None, "error": None}
+
+
+def current_version():
+    for d in (BUNDLE, ROOT):
+        try:
+            return (d / "VERSION").read_text(encoding="utf-8").strip()
+        except OSError:
+            pass
+    return "0.0.0"
+
+
+beta_names = {}  # {"0.2.6": "0.2.6-beta.1"} in a git checkout of a beta, see git_update.name()
+
+
+def shown_version():
+    """Only a beta's downloads have its number in VERSION."""
+    v = current_version()
+    return beta_names.get(v, v)
+
+
+def parse(v):
+    """'v0.1.10' -> (0, 1, 10). Anything odd sorts as oldest."""
+    try:
+        return tuple(int(x) for x in str(v).strip().lstrip("vV").split("."))
+    except ValueError:
+        return (0,)
+
+
+BETA = re.compile(r"[vV]?(\d+(?:\.\d+)*)-beta\.(\d+)")
+
+
+def order(v):
+    """0.2.1, 0.2.2-beta.1, 0.2.2-beta.2, 0.2.2."""
+    beta = BETA.fullmatch(str(v).strip())
+    return (parse(beta[1]), 0, int(beta[2])) if beta else (parse(v), 1, 0)
+
+
+def newer(latest, current):
+    return order(latest) > order(current)
+
+
+def is_beta(v):
+    return bool(BETA.fullmatch(str(v).strip()))
+
+
+def git_click():
+    """Is this a git checkout that can be updated from here?"""
+    return install_kind() == "git" and sys.platform.startswith("linux") and (ROOT / ".git").exists()
+
+
+def install_kind():
+    if os.environ.get("WYZCORD_NO_UPDATE") == "1":
+        return "off"
+    if (ROOT / ".git").exists():
+        return "git"
+    if os.name == "nt":
+        return "windows" if FROZEN else "git"
+    if sys.platform == "darwin":
+        return "macos"
+    return "linux"
+
+
+# best first. "wyzcord-update-" keeps people from taking them for the installer; releases up to v0.1.4 used the second
+# names
+ASSETS = {
+    "linux": ("wyzcord-update-linux.tar.gz", "wyzcord-linux.tar.gz"),
+    "macos": ("wyzcord-update-macos.zip", "wyzcord-macos.zip"),
+    "windows": ("wyzcord-update-windows.exe", "wyzcord-setup.exe"),
+}
+# with a Python in it, by processor. Releases up to v0.2.5 don't have them
+OWN_PYTHON = {"linux": "wyzcord-update-linux-{}.tar.gz", "macos": "wyzcord-update-macos-{}.zip"}
+# older releases don't have it; there the x64 one runs emulated
+WINDOWS_ARM64_ASSET = "wyzcord-update-windows-arm64.exe"
+
+SUMS = "SHA256SUMS"  # "<sha256>  <file name>" per line
+LAST_WITHOUT_SUMS = "0.2.1"
+
+
+class BadDownload(RuntimeError):
+    """The file isn't the one the release was published with."""
+
+
+def windows_arm64():
+    """IsWow64Process2 tells the real machine, so an emulated x64 wyzcord also moves to the ARM build."""
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        proc, native = wintypes.USHORT(), wintypes.USHORT()
+        if k32.IsWow64Process2(wintypes.HANDLE(-1), ctypes.byref(proc), ctypes.byref(native)):
+            return native.value == 0xAA64
+    except (AttributeError, OSError):  # an older Windows
+        pass
+    arch = os.environ.get("PROCESSOR_ARCHITEW6432") or os.environ.get("PROCESSOR_ARCHITECTURE", "")
+    return arch.upper() == "ARM64"
+
+
+def processor():
+    """A program for Intel can run on an Apple Silicon Mac, and is told it's one."""
+    machine = os.uname().machine
+    if sys.platform == "darwin" and machine == "x86_64":
+        ask = ["/usr/sbin/sysctl", "-n", "hw.optional.arm64"]
+        if subprocess.run(ask, capture_output=True, text=True).stdout.strip() == "1":
+            return "arm64"
+    return {"aarch64": "arm64", "amd64": "x86_64"}.get(machine, machine)
+
+
+def asset_names(kind):
+    """Best first."""
+    if kind == "windows":
+        return ((WINDOWS_ARM64_ASSET,) if windows_arm64() else ()) + ASSETS[kind]
+    return (OWN_PYTHON[kind].format(processor()), *ASSETS[kind])
+
+
+def _log(msg, *args):
+    if hooks["log"]:
+        hooks["log"].info("updater: " + msg, *args)
+
+
+def _get(url, timeout=15):
+    req = urllib.request.Request(url, headers={"User-Agent": "wyzcord-updater", "Accept": "application/vnd.github+json"})
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
+def newest(releases):
+    """Betas too, or None."""
+    fit = [r for r in releases if not r.get("draft") and (is_beta(r["tag_name"]) or not r.get("prerelease"))]
+    return max(fit, key=lambda r: order(r["tag_name"]), default=None)
+
+
+release_notes = {}  # version -> [change]
+
+
+def listed(text):
+    """The list items of a release's text, without Markdown."""
+    items = (line.strip()[2:] for line in str(text or "").splitlines() if line.strip().startswith(("- ", "* ")))
+    plain = (html.unescape(re.sub(r"\*\*|`|\u2060|\[(?=[^]]*\]\()|(?<=\w)\]\([^)]*\)", "", item)) for item in items)
+    return [" ".join(item.split())[:160] for item in plain if item.strip()][:40]
+
+
+def latest_release():
+    """(version, {asset name: download url})"""
+    data = None
+    if hooks["test_versions"]():
+        with _get(API_ALL) as r:
+            data = newest(json.load(r))
+    if not data:
+        try:
+            with _get(API) as r:
+                data = json.load(r)
+        except urllib.error.HTTPError as e:
+            if e.code not in (403, 429):
+                raise
+            return latest_from_page()
+    assets = {a["name"]: a["browser_download_url"] for a in data.get("assets", [])}
+    release_notes[data["tag_name"].lstrip("vV")] = listed(data.get("body"))
+    return data["tag_name"].lstrip("vV"), assets
+
+
+def latest_from_page():
+    """Without GitHub's API, which allows 60 requests an hour per address (shared by everyone behind one VPN)."""
+    with _get(f"https://github.com/{REPO}/releases/latest") as r:
+        found = re.search(r"/releases/tag/v([^/?#]+)$", r.geturl())
+    if not found:
+        raise ValueError("no release on that page")
+    files = f"https://github.com/{REPO}/releases/download/v{found[1]}/"
+    kind = install_kind()
+    names = asset_names(kind) if kind in ASSETS else ()
+    if names and len(there := _listed_files(files + SUMS)) > 1:
+        names = [name for name in names if name in there]
+    return found[1], {name: files + name for name in ((*names, SUMS) if names else ())}
+
+
+def _listed_files(url):
+    try:
+        with _get(url) as r:
+            return {line.partition("  ")[2] for line in r.read().decode("utf-8").splitlines()}
+    except (OSError, ValueError):
+        return set()
+
+
+def published_sha256(assets, name, version):
+    """None for a release from before there was a list."""
+    try:
+        with _get(assets[SUMS]) as r:
+            lines = r.read().decode("utf-8").splitlines()
+    except (KeyError, urllib.error.HTTPError) as e:
+        if getattr(e, "code", 404) != 404:  # 404: latest_from_page() can't know which files there are
+            raise
+        if newer(version, LAST_WITHOUT_SUMS):
+            raise BadDownload(f"v{version} has no {SUMS}") from e
+        return None
+    for line in lines:
+        digest, _, file = line.partition("  ")
+        if file == name:
+            return digest.lower()
+    raise BadDownload(f"{SUMS} doesn't list {name}")
+
+
+def _sha256(path):
+    with open(path, "rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def _download(url, dest, sha256=None):
+    tmp = dest.with_name(dest.name + ".part")
+    try:
+        with _get(url, timeout=60) as r, open(tmp, "wb") as f:
+            size, got = int(r.headers.get("Content-Length") or 0), 0
+            while part := r.read(256 * 1024):
+                f.write(part)
+                got += len(part)
+                _progress(got, size)
+        if sha256 and _sha256(tmp) != sha256:
+            raise BadDownload(f"{dest.name} doesn't match {SUMS}")
+        tmp.replace(dest)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def _progress(got, size):
+    """In steps of 5 %."""
+    percent = got * 20 // size * 5 if size else 0
+    if status["state"] == "updating" and percent > (status.get("percent") or 0):
+        _set(percent=percent)
+
+
+def _fail(title, hint, error, install=True):
+    """install: Try Again also installs, whatever "Update automatically" says."""
+    _set(state="error", title=title, hint=hint, error=error, install=install, clicked=False)
+
+
+def check_now(force=False):
+    """Shows at once that it's looking."""
+    if status["state"] in ("current", "available", "error"):
+        _set(state="checking")
+    check_once(force)
+
+
+def try_again():
+    if status.get("clicked"):
+        _install_and_restart()
+    else:
+        check_now(force=bool(status.get("install")))
+
+
+def _set(**kw):
+    status.update(kw)
+    try:
+        hooks["changed"]()
+    except Exception as e:
+        _log("couldn't redraw the Updater page: %s", e)
+
+
+@contextlib.contextmanager
+def _update_lock():
+    """The programs an update starts hold the lock too: they go on when the proxy stops."""
+    import fcntl
+
+    DATA.mkdir(parents=True, exist_ok=True)
+    with open(DATA / "update.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield lock
+
+
+def swap(installed, new, spare):
+    """In one step, so there is a whole wyzcord at any moment."""
+    import ctypes
+
+    libc = ctypes.CDLL(None)
+    names = os.fsencode(installed), os.fsencode(new)
+    try:
+        if sys.platform == "darwin":
+            failed = libc.renamex_np(*names, 2)  # RENAME_SWAP
+        else:
+            failed = libc.renameat2(-100, names[0], -100, names[1], 2)  # AT_FDCWD, RENAME_EXCHANGE
+    except AttributeError:
+        failed = True
+    if failed:  # an old libc, or a file system that can't
+        installed.rename(spare)
+        try:
+            new.rename(installed)
+        except OSError:
+            spare.rename(installed)
+            raise
+        spare.rename(new)
+
+
+def _unpack(archive, folder):
+    if archive.suffix == ".zip":  # ditto keeps file permissions, zipfile doesn't
+        subprocess.run(["ditto", "-x", "-k", str(archive), str(folder)], check=True, timeout=120)
+    else:
+        with tarfile.open(archive) as t:
+            t.extractall(folder, filter="data")
+
+
+def _work_folder():
+    """Only a folder on the same file system can be swapped with the install."""
+    return ROOT.with_name(ROOT.name + ".wyzcord-update")
+
+
+def clear_interrupted():
+    """What an update that was cut short left behind."""
+    if os.name != "nt" and _work_folder().exists():
+        with _update_lock():
+            if not (_work_folder() / "git-update.json").exists():  # the launcher undoes that one
+                shutil.rmtree(_work_folder(), ignore_errors=True)
+
+
+def apply_linux(url, version, sha256=None):
+    work = _work_folder()
+    new = work / "wyzcord"
+    with _update_lock() as lock:
+
+        def install_sh(folder, *options):
+            subprocess.run(
+                ["bash", str(folder / "install.sh"), *options],
+                cwd=folder,
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                timeout=600,
+                pass_fds=[lock.fileno()],
+            )
+
+        shutil.rmtree(work, ignore_errors=True)
+        work.mkdir()
+        try:
+            archive = work / ("wyzcord.zip" if url.endswith(".zip") else "wyzcord.tar.gz")
+            _download(url, archive, sha256)
+            _unpack(archive, work)
+            if not (new / "VERSION").exists() or not (new / "wyzcord").exists():
+                raise RuntimeError("the download doesn't look like an wyzcord release")
+            install_sh(new, "--prepare", str(ROOT))
+            # whatever else is in the folder isn't ours to delete
+            ours = (".venv", "python")
+            others = [str(p) for p in ROOT.iterdir() if p.name not in ours and not os.path.lexists(new / p.name)]
+            if others:
+                subprocess.run(["cp", "-a", *others, str(new)], check=True, timeout=600)
+            os.sync()  # a power cut must not leave the new names with empty files
+            swap(ROOT, new, work / "old")
+            try:
+                install_sh(ROOT, "--update", "--prepared")
+            except BaseException:
+                swap(ROOT, new, work / "old")
+                raise
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+
+def apply_windows(url, version, sha256=None):
+    UPDATE_DIR.mkdir(parents=True, exist_ok=True)
+    exe = UPDATE_DIR / f"wyzcord-setup-{version}.exe"
+    if not exe.exists() or (sha256 and _sha256(exe) != sha256):
+        _download(url, exe, sha256)
+    back = not newer(version, current_version())  # from a beta to the last full release
+    PENDING.write_text(json.dumps({"version": version, "installer": str(exe), "back": back}))
+    for old in UPDATE_DIR.glob("wyzcord-setup-*.exe"):  # betas would pile up
+        if old != exe:
+            with contextlib.suppress(OSError):
+                old.unlink()
+
+
+def drop_pending():
+    """A waiting setup that the "Get beta versions" switch no longer allows."""
+    try:
+        p = json.loads(PENDING.read_text(encoding="utf-8"))
+        unwanted = p.get("back") if hooks["test_versions"]() else is_beta(p["version"])
+        if unwanted:
+            PENDING.unlink()
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+
+
+def pending_windows_update():
+    """For the launcher to run before starting, or None."""
+    try:
+        p = json.loads(PENDING.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    exe = Path(p.get("installer", ""))
+    version, current = p.get("version"), current_version()
+    if (newer(version, current) or (p.get("back") and version != current)) and exe.exists():
+        return exe
+    PENDING.unlink(missing_ok=True)  # already installed, or gone
+    return None
+
+
+def start_pending(options):
+    """False if there is none or Windows won't start it; then wyzcord goes on as it is."""
+    exe = pending_windows_update()
+    if not exe:
+        return False
+    version = json.loads(PENDING.read_text(encoding="utf-8"))["version"]
+    PENDING.unlink(missing_ok=True)  # one try: a failed install won't loop
+    try:
+        subprocess.Popen([str(exe), *options], creationflags=getattr(subprocess, "DETACHED_PROCESS", 0))
+    except OSError as e:
+        if getattr(e, "winerror", None) in (4551, 1260):  # Smart App Control, a group policy
+            BLOCKED.write_text(version, encoding="utf-8")
+        return False
+    return True
+
+
+def start_repair(options):
+    """This version's own setup again, because its files don't belong together. False if it isn't here any more, or
+    that didn't help before."""
+    version = current_version()
+    exe = UPDATE_DIR / f"wyzcord-setup-{version}.exe"
+    try:
+        if not exe.exists() or (REPAIRED.exists() and REPAIRED.read_text(encoding="utf-8") == version):
+            return False
+        REPAIRED.write_text(version, encoding="utf-8")
+        subprocess.Popen([str(exe), *options], creationflags=getattr(subprocess, "DETACHED_PROCESS", 0))
+    except OSError:
+        return False
+    return True
+
+
+def blocked(version):
+    """Did Windows refuse it within a day? After that it's worth another try."""
+    try:
+        return BLOCKED.read_text(encoding="utf-8") == version and time.time() - BLOCKED.stat().st_mtime < 86400
+    except OSError:
+        return False
+
+
+BETA_WARNING = (
+    "Beta versions are new and barely tested. Discord could break or not start. "
+    "If it doesn't start, run the wyzcord installer: it brings the normal version back."
+)
+BETA_WARNING_GIT = (
+    "Beta versions are new and barely tested. Discord could break or not start. "
+    "To go back, switch this off and click Update Now."
+)
+
+
+def test_versions_changed(on):
+    """Gets the newest beta, or the newest full release again, for the next start."""
+    if on:
+        hooks["notify"](BETA_WARNING_GIT if install_kind() == "git" else BETA_WARNING)
+    drop_pending()  # now, as check_once() may have to wait for a download
+    check_once()
+
+
+_one_check = threading.Lock()  # so the last click on a switch is also the last to install
+
+
+def check_once(force=False):
+    """force: also with automatic updates off."""
+    with _one_check:
+        _check(force)
+
+
+def current_commit():
+    for d in (ROOT, BUNDLE):
+        try:
+            sha = (d / "COMMIT").read_text(encoding="utf-8").strip()
+            if sha:
+                return sha
+        except OSError:
+            pass
+    return ""
+
+
+def latest_commit():
+    """(full_sha, short_sha, commit_message)"""
+    with _get(API_COMMIT) as r:
+        data = json.loads(r.read())
+    sha = str(data.get("sha", "")).strip()
+    msg = str(data.get("commit", {}).get("message", "")).splitlines()[0].strip() if data.get("commit") else ""
+    if not sha:
+        raise ValueError("no commit sha returned by GitHub")
+    return sha, sha[:7], msg or "Nova atualização disponível"
+
+
+def apply_commit_zip(full_sha, short_sha):
+    """Downloads main.zip from guihzzy/WyzCord and updates core/, plugins/, assets/, VERSION and COMMIT."""
+    import tempfile
+    import zipfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        zip_path = tmp_path / "main.zip"
+        req = urllib.request.Request(ZIP_MAIN, headers={"User-Agent": "wyzcord-updater"})
+        with urllib.request.urlopen(req, timeout=60) as r, open(zip_path, "wb") as f:
+            total = int(r.headers.get("Content-Length") or 0)
+            done = 0
+            while chunk := r.read(1 << 16):
+                f.write(chunk)
+                done += len(chunk)
+                if total:
+                    _set(percent=min(99, done * 100 // total))
+        _set(percent=100)
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            zf.extractall(tmp_path)
+        extracted = next((p for p in tmp_path.iterdir() if p.is_dir()), None)
+        if not extracted or not (extracted / "core").is_dir():
+            raise RuntimeError("arquivo baixado não contém a pasta core/")
+        target_base = BUNDLE if (BUNDLE / "core").is_dir() else ROOT
+        for folder in ("core", "plugins", "assets"):
+            src = extracted / folder
+            dst = target_base / folder
+            if src.is_dir():
+                shutil.copytree(src, dst, dirs_exist_ok=True)
+        ver_src = extracted / "VERSION"
+        if ver_src.is_file():
+            ver_txt = ver_src.read_text(encoding="utf-8").strip()
+            for d in (ROOT, target_base):
+                with contextlib.suppress(OSError):
+                    (d / "VERSION").write_text(ver_txt + "\n", encoding="utf-8")
+        for d in (ROOT, target_base):
+            with contextlib.suppress(OSError):
+                (d / "COMMIT").write_text(full_sha + "\n", encoding="utf-8")
+        _log("updated to commit %s", short_sha)
+
+
+def _check(force, again=False):
+    global _checked_at
+    _checked_at = time.time()
+    kind = install_kind()
+    if kind == "off":
+        _set(state="off")
+        return
+    try:
+        full_sha, short_sha, msg = latest_commit()
+    except Exception as e:
+        _log("couldn't check for updates: %s", e)
+        _fail("Can't reach GitHub", "Check your internet connection", "GitHub couldn't be reached", install=False)
+        return
+    release_notes[short_sha] = [msg]
+    local_sha = current_commit()
+    with contextlib.suppress(OSError):
+        LAST_CHECK.parent.mkdir(parents=True, exist_ok=True)
+        LAST_CHECK.write_text(json.dumps({"at": int(_checked_at), "latest": full_sha}))
+    if local_sha and (full_sha.startswith(local_sha) or local_sha.startswith(full_sha)):
+        clear_interrupted()
+        _set(state="current", latest=short_sha, error=None, checked=time.strftime("%H:%M"))
+        return
+    if not force:
+        _set(state="available", latest=short_sha)
+        told = DATA / "update-told"
+        already = ""
+        with contextlib.suppress(OSError):
+            already = told.read_text(encoding="utf-8").strip()
+        if already != full_sha:
+            with contextlib.suppress(OSError):
+                DATA.mkdir(parents=True, exist_ok=True)
+                told.write_text(full_sha, encoding="utf-8")
+            hooks["notify"](
+                f"Nova atualização do WyzCord ({short_sha}): {msg}",
+                ("Atualizar Agora", apply_from_notification),
+                "Abra WyzCord Settings → Updater e clique em Update Now.",
+            )
+        return
+    if status.get("state") == "ready" and status.get("latest") == short_sha:
+        return
+    _set(state="updating", latest=short_sha, percent=0)
+    _log("updating commit %s -> %s", local_sha[:7] if local_sha else "none", short_sha)
+    try:
+        apply_commit_zip(full_sha, short_sha)
+    except Exception as e:
+        _log("commit update failed: %s", e)
+        _fail("Falha ao atualizar", f"Commit {short_sha} não foi aplicado", f"Erro ao atualizar para {short_sha}: {e}")
+        return
+    _set(state="ready", latest=short_sha)
+    hooks["notify"](
+        f"WyzCord atualizado ({short_sha}). Reinicie o Discord para aplicar.",
+        ("Restart Discord", apply_from_notification),
+    )
+
+
+def _other_commit(latest, current):
+    """In a git checkout: does VERSION alone not tell that this is something else?"""
+    if hooks["test_versions"]() and parse(BETA.sub(r"\1", latest)) != parse(current):
+        return False
+    import git_update
+
+    try:
+        return git_update.is_new(ROOT, latest)
+    except (OSError, subprocess.SubprocessError) as e:
+        _log("couldn't compare with v%s: %s", latest, e)
+        return False
+
+
+def _update_git(latest):
+    import git_update
+
+    _set(state="updating", latest=latest, percent=None)
+    try:
+        git_update.apply(latest)
+    except git_update.Refused as e:
+        _log("v%s not installed: %s", latest, e)
+        _fail(f"v{latest} wasn't installed", str(e), f"wyzcord v{latest} wasn't installed. {e}")
+    except Exception as e:
+        _log("update failed: %s", git_update._why(e))
+        hint = "Setting it up failed, so nothing was changed. The reason is in wyzcord.log"
+        _fail(f"v{latest} wasn't installed", hint, f"wyzcord v{latest} wasn't installed. {hint}")
+    else:
+        _set(state="ready", latest=latest)
+
+
+def _offer(latest):
+    """A git checkout: one notification a day until it's updated."""
+    told = DATA / "update-told"
+    try:
+        if told.read_text(encoding="utf-8") == latest and time.time() - told.stat().st_mtime < 86400:
+            return
+    except OSError:
+        pass
+    if hooks["enabled"]() and git_click():
+        with contextlib.suppress(OSError):
+            DATA.mkdir(parents=True, exist_ok=True)
+            told.write_text(latest, encoding="utf-8")
+        how = "Click Update Now on wyzcord's Updater page, or run wyzcord update in a terminal."
+        hooks["notify"](f"wyzcord v{latest} is out.", ("Update Now", apply_from_notification), how)
+
+
+def can_apply():
+    """Can the page's button install the update, or restart Discord on it?"""
+    return (install_kind() in ("linux", "windows") or git_click()) and status["state"] in ("available", "ready")
+
+
+def apply_now():
+    """Installs the newest version if needed, then restarts Discord."""
+    if can_apply():
+        _install_and_restart()
+
+
+def apply_from_notification():
+    """Works whatever a later check found, and tells what went wrong without the page."""
+    if status["state"] in ("updating", "restarting"):
+        return
+    _install_and_restart()
+    if status["state"] == "error":
+        hooks["notify"](f"{status['error']}.")
+    elif status["state"] == "current":
+        hooks["notify"](f"You have the newest version, wyzcord v{shown_version()}.")
+
+
+def _install_and_restart():
+    if status["state"] != "ready":
+        check_now(force=True)
+    if status["state"] == "current" and RUNNING not in (None, current_version()):
+        _set(state="ready")  # installed in another way meanwhile
+    if status["state"] == "error":
+        _set(clicked=True)  # Try Again finishes this
+    if status["state"] == "ready":
+        _set(state="restarting")
+        _log("restarting Discord on v%s", status.get("latest"))
+        hooks["restart"]()
+
+
+CHECK = ("check_updates", "Check for Updates")
+AGAIN = ("try_again", "Try Again")
+
+
+def strip():
+    """(bunny, headline, small line, the button's action, its label)"""
+    s, latest = status["state"], f"v{status.get('latest')}"
+    if s == "checking":
+        return "think", "Looking for updates\u2026", "", "", ""
+    if s == "current":
+        return "party", "You're up to date", f"checked at {status['checked']}" if status.get("checked") else "", *CHECK
+    if s == "available":
+        how = {
+            "git": "" if git_click() else "Get it with git pull",
+            "macos": "Switch on Update automatically to get it",
+        }
+        button = ("apply_update", "Update Now") if can_apply() else CHECK
+        return "hype", f"{latest} is here", how.get(install_kind(), ""), *button
+    if s == "updating":
+        done = status.get("percent")
+        if done == 100:
+            return "nom", f"Installing {latest}\u2026", "", "", ""
+        return "nom", f"Downloading {latest}\u2026" + (f" {done}%" if done else ""), "", "", ""
+    if s == "ready":
+        button = ("apply_update", "Restart Discord") if can_apply() else ("", "")
+        return "dance", "Restart Discord to finish", f"{latest} is ready", *button
+    if s == "restarting":
+        return "dance", "Restarting Discord\u2026", f"{latest} is next", "", ""
+    if s == "off":
+        return "sleep", "Updates are off", "This install doesn't update itself", "", ""
+    return "confused", status.get("title") or "That didn't work", status.get("hint") or "", *AGAIN
+
+
+def about_lines():
+    """The version, the status in one sentence, then what the page is made of."""
+    v = shown_version()
+    s, latest = status["state"], status.get("latest")
+    kind = install_kind()
+    lines = [f"wyzcord v{v}"]
+    if s == "checking":
+        lines.append("Asking GitHub for the newest version...")
+    elif s == "current":
+        lines.append(
+            "You have the newest version" + (f", checked at {status['checked']}." if status.get("checked") else ".")
+        )
+    elif s == "available" and kind == "git" and not git_click():
+        lines.append(f"v{latest} is out. Update this checkout with git pull.")
+    elif s == "available":
+        lines.append(f"v{latest} is out.")
+    elif s == "updating":
+        lines.append(f"Downloading v{latest}...")
+    elif s == "ready":
+        lines.append(f"v{latest} is ready. Restart Discord to use it.")
+    elif s == "restarting":
+        lines.append(f"Restarting Discord with v{latest}...")
+    elif s == "off":
+        lines.append("Updates are off for this install.")
+    else:
+        lines.append(f"{status.get('error')}.")
+    if can_apply():
+        lines.append("!apply")
+    lines += [
+        f"!{key} {text}" for key, text in zip(("bunny", "title", "line", "do", "button"), strip(), strict=True) if text
+    ]
+    if is_beta(v):
+        lines.append("!beta")
+    waits = s in ("ready", "restarting") and latest
+    # the page shows "*" as a heading and "-" as a list item
+    for version, changes in coming(latest) if waits else news(v):
+        lines.append(f"*What's new in v{version}")
+        lines += ["-" + c for c in changes]
+    return lines
+
+
+def _changelog():
+    """[(version, [change])], newest first."""
+    for d in (Path(__file__).resolve().parent, BUNDLE / "core", ROOT / "core"):
+        try:
+            text = (d / "changelog.txt").read_text(encoding="utf-8")
+        except OSError:
+            continue
+        out = []
+        for line in map(str.strip, text.splitlines()):
+            if line.startswith("v") and line[1:2].isdigit():
+                out.append((line[1:], []))
+            elif line and not line.startswith("#") and out:
+                out[-1][1].append(line)
+        return out
+    return []
+
+
+def news(version, most=2):
+    """This version and the one before. A beta has the changes of the release it's for."""
+    log, beta = _changelog(), BETA.fullmatch(version)
+    release = beta[1] if beta else version
+    at = next((i for i, (v, _) in enumerate(log) if v == release), len(log))
+    return [(version if v == release else v, changes) for v, changes in log[at : at + most]]
+
+
+def coming(version):
+    """For the version a restart brings. On Linux and macOS its changelog.txt is already in place. A Windows setup
+    can't be read, so there it's the release's own text."""
+    if install_kind() != "windows":
+        return news(version, most=1)
+    return [(version, release_notes[version])] if release_notes.get(version) else []
+
+
+_checked_at = 0.0
+
+
+def _opened():
+    try:
+        return OPENED.stat().st_mtime_ns
+    except OSError:
+        return 0
+
+
+def _known():
+    """The proxy ends with Discord, so it may have looked a moment ago. If this version was the newest then, that
+    still counts."""
+    global _checked_at
+    try:
+        last = json.loads(LAST_CHECK.read_text(encoding="utf-8"))
+        at, latest = last["at"], last["latest"]
+        if install_kind() == "off" or latest != current_version() or not 0 <= time.time() - at < SOON:
+            return False
+        checked = time.strftime("%H:%M", time.localtime(at))
+    except (OSError, ValueError, KeyError, TypeError, OverflowError):
+        return False
+    _checked_at = at
+    _set(state="current", latest=latest, error=None, checked=checked)
+    return True
+
+
+def _due(seen):
+    """seen: _opened() at the last look."""
+    passed = time.time() - _checked_at
+    offline = status["state"] == "error" and not status.get("install")
+    wait = SOON if offline or _opened() != seen else CHECK_EVERY
+    return passed >= wait or passed < 0  # below 0: the clock was set back
+
+
+def _loop():
+    seen = 0 if _known() else _opened()  # 0: this start still gets its look, once SOON is over
+    while True:
+        time.sleep(5)  # let Discord connect
+        if not _due(seen):
+            continue
+        seen = _opened()
+        try:
+            check_once()
+        except Exception as e:
+            _log("check failed: %s", e)
+
+
+def start():
+    global RUNNING
+    RUNNING = current_version()
+    if git_click():
+        import git_update
+
+        git_update.name(ROOT)
+    threading.Thread(target=_loop, daemon=True, name="wyzcord-updater").start()

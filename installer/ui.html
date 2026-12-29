@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>wyzcord Installer</title>
+<!-- One screen at a time: a title, a line of text and one main button. -->
+<style>
+  :root {
+    --bg: #01000b; --text: #f4f3fa; --soft: #c3c2d2; --muted: #8583a0; --link: #8b8dff; --blue: #4043ee; --bad: #ff7b82;
+    --sans: "Inter Tight", "Segoe UI Variable Display", "Segoe UI", system-ui, -apple-system, sans-serif;
+    --mono: "JetBrains Mono", "Cascadia Mono", Consolas, ui-monospace, Menlo, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: var(--bg); color: var(--text); font: 16px/1.5 var(--sans); -webkit-font-smoothing: antialiased;
+    user-select: none; cursor: default; overflow: hidden; display: flex; flex-direction: column; padding: 28px 40px 18px;
+  }
+  button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+  button:focus-visible { outline: 2px solid var(--link); outline-offset: 3px; }
+
+  header, footer { flex: none; display: flex; justify-content: space-between; gap: 24px; position: relative; }
+  header { align-items: baseline; }
+  .name { font-size: 19px; font-weight: 600; }
+  .name b { color: var(--link); font-weight: inherit; }
+  .versions { color: var(--muted); font-size: 14px; }
+
+  main { flex: 1; min-height: 0; display: flex; align-items: center; gap: 36px; position: relative; }
+  #screen { flex: 1; min-width: 0; }
+  #logo { flex: none; width: 34%; max-width: 270px; }
+  h1 { margin: 0 0 12px; font-size: 44px; line-height: 1.08; letter-spacing: -0.03em; font-weight: 700; }
+  p { margin: 0 0 8px; color: var(--soft); max-width: 460px; }
+  p.bad { color: var(--bad); }
+  .where { font: 13px var(--mono); color: var(--muted); }
+
+  .actions { display: flex; align-items: center; gap: 24px; margin-top: 26px; }
+  .main { background: var(--blue); color: #fff; font-size: 17px; font-weight: 600; padding: 12px 28px; border-radius: 9px; }
+  .main:hover { background: #5356f5; }
+  .link { color: var(--link); font-weight: 500; }
+  .link:hover { text-decoration: underline; }
+
+  .bar { height: 4px; max-width: 420px; margin-top: 22px; background: #24214f; border-radius: 2px; overflow: hidden; }
+  .bar i { display: block; height: 100%; width: 0; background: var(--link); transition: width .2s; }
+  .bar.busy i { width: 30%; animation: slide 1.2s ease-in-out infinite; }
+  @keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
+  pre {
+    margin: 14px 0 0; max-height: 130px; overflow: auto; font: 12px/1.5 var(--mono); color: var(--muted);
+    white-space: pre-wrap; word-break: break-word; user-select: text; cursor: text;
+  }
+
+  /* the banner's clouds, passing by behind everything */
+  .clouds { position: fixed; left: 0; bottom: 0; width: calc(100% + 512px); height: 128px; animation: drift 50s linear infinite; }
+  @keyframes drift { to { transform: translateX(-512px); } }
+  @media (prefers-reduced-motion: reduce) { .clouds { animation: none; } }
+
+  footer { align-items: flex-end; font-size: 13px; line-height: 1.45; color: #a9a7c6; }
+  footer nav { display: flex; gap: 18px; flex: none; }
+  footer button:hover { color: var(--text); }
+</style>
+</head>
+<body>
+  <svg class="clouds" aria-hidden="true">
+    <pattern id="sky" width="512" height="128" patternUnits="userSpaceOnUse">
+      <g fill="#0d0a38"><circle cx="0" cy="118" r="42"/><circle cx="58" cy="124" r="44"/><circle cx="118" cy="112" r="40"/><circle cx="176" cy="104" r="46"/><circle cx="240" cy="100" r="44"/><circle cx="300" cy="110" r="42"/><circle cx="356" cy="122" r="40"/><circle cx="410" cy="114" r="44"/><circle cx="464" cy="122" r="42"/><circle cx="512" cy="118" r="42"/></g>
+      <g fill="#17124f"><circle cx="-22" cy="150" r="44"/><circle cx="20" cy="146" r="48"/><circle cx="84" cy="138" r="42"/><circle cx="140" cy="150" r="46"/><circle cx="204" cy="146" r="44"/><circle cx="262" cy="138" r="40"/><circle cx="318" cy="148" r="46"/><circle cx="380" cy="140" r="46"/><circle cx="450" cy="150" r="48"/><circle cx="490" cy="150" r="44"/><circle cx="532" cy="146" r="48"/></g>
+    </pattern>
+    <rect width="100%" height="128" fill="url(#sky)"/>
+  </svg>
+
+  <header>
+    <div class="name">on<b>cord</b></div>
+    <div class="versions" id="versions"></div>
+  </header>
+
+  <main>
+    <div id="screen"></div>
+    <img id="logo" alt="">
+  </main>
+
+  <footer>
+    <div>Only wyzcord.dev and github.com/guihzzy/WyzCord are official.<br>Client mods break Discord's terms, so use it at your own risk.</div>
+    <nav>
+      <button onclick="api('open_url', 'https://wyzcord.dev')">Website</button>
+      <button onclick="api('open_url', 'https://wyzcord.dev/discord')">Get help</button>
+      <button onclick="api('open_url', 'https://github.com/guihzzy/WyzCord')">GitHub</button>
+    </nav>
+  </footer>
+
+<script>
+const $ = id => document.getElementById(id);
+const DOING = { get: "Getting Phoenix", install: "Installing wyzcord", repair: "Reinstalling wyzcord", uninstall: "Removing wyzcord" };
+const FAILED = { get: "Couldn't get Phoenix", install: "Couldn't install wyzcord", repair: "Couldn't reinstall wyzcord", uninstall: "Couldn't remove wyzcord" };
+let current = null, busy = false, logText = "";
+
+function api(name, ...args) {
+  if (window.pywebview && window.pywebview.api) return window.pywebview.api[name](...args);
+  return Promise.resolve(null);
+}
+function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+
+// buttons: [label, what it does]. The first is the main one, the others are links beside it.
+function screen(title, body, buttons) {
+  const s = $("screen"); s.innerHTML = "";
+  s.appendChild(el("h1", null, title));
+  body.forEach(x => s.appendChild(typeof x === "string" ? el("p", null, x) : x));
+  if (!buttons.length) return;
+  const row = el("div", "actions");
+  buttons.forEach(([label, fn], i) => { const b = el("button", i ? "link" : "main", label); b.onclick = fn; row.appendChild(b); });
+  s.appendChild(row);
+}
+
+function newer(a, b) {
+  const x = a.split(/[.-]/).map(Number), y = b.split(/[.-]/).map(Number);
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i];
+  return b.includes("-") && !a.includes("-");  // a beta comes before its release
+}
+function home() { busy = false; api("refresh"); }
+function openDiscord() { api("open_discord").then(() => api("close")); }
+
+function start(s) {
+  const here = s.phoenix;
+  const where = here ? [...(s.note ? [s.note] : []), el("p", "where", `${s.discord} Phoenix ${here}`)] : [];
+  if (here) where[where.length - 1].title = s.path;
+  const remove = s.installed || s.injected ? [["Uninstall", askUninstall]] : [];
+  if (!here && s.why_not)
+    return screen("Phoenix isn't installed", [s.why_not],
+      [["Get Discord", () => api("open_url", "https://discord.com/download")], ["Refresh", home], ...remove]);
+  if (!here) return screen("Get Phoenix first", [s.offer, "Then wyzcord gets installed."], [["Get Phoenix", () => getPhoenix("")], ...remove]);
+  if (!(s.installed && s.injected))
+    return screen("Install wyzcord", ["Adds plugins and themes to Discord Phoenix. Discord closes while it installs.", ...where],
+      [["Install wyzcord", () => go("install")], ...remove]);
+  const known = s.latest && s.latest !== "checking";
+  if (known && !s.source && newer(s.latest, s.version))
+    return screen("Update wyzcord", [`You have v${s.version}, and v${s.latest} is out. Discord closes while it updates.`, ...where],
+      [["Update wyzcord", () => go("install")], ...remove]);
+  if (s.version.includes("-beta"))
+    return screen("You have a beta", [`v${s.version} is new and barely tested. You can go back to the normal version. Discord closes while it installs.`, ...where],
+      [["Leave the beta", () => go("repair")], ["Open Discord", openDiscord], ...remove]);
+  screen("wyzcord is installed", ["Turn plugins on in Discord, under Settings → wyzcord.", ...where],
+    [["Open Discord", openDiscord], ["Reinstall", () => go("repair")], ...remove]);
+}
+
+function versions(s) {
+  const v = $("versions"); v.innerHTML = "";
+  if (s.latest === "checking") v.append("Checking for the newest version…");
+  else if (s.latest) v.append(`Newest version: v${s.latest}`);
+  else {
+    v.append(`Couldn't check the newest version: ${s.offline}  `);
+    const again = el("button", "link", "Refresh"); again.onclick = () => api("refresh"); v.appendChild(again);
+  }
+  v.title = `Installer v${s.installer_version || "?"}`;
+}
+
+// called from Python
+window.wyzcord = {
+  state(s) {
+    if (s.logo && !$("logo").src) $("logo").src = s.logo;
+    versions(s);
+    if (!busy) start(s);
+  },
+  log(line) { logText += line + "\n"; },
+  step(text, pct) {
+    const st = $("step"), bar = document.querySelector(".bar");
+    if (!st) return;
+    st.textContent = text;
+    bar.classList.toggle("busy", pct == null);
+    bar.firstChild.style.width = pct == null ? "" : pct + "%";
+  },
+  // Get Phoenix: Discord is open (stuck: it was asked to close and didn't)
+  discord_open(stuck) {
+    busy = true;
+    if (stuck)
+      screen("Discord didn't close", ["Quit it from its tray icon and try again, or force it to close."],
+        [["Try again", () => getPhoenix("close")], ["Force close", () => getPhoenix("force")], ["Cancel", home]]);
+    else
+      screen("Close Discord?", ["It can't download Phoenix while it's open. Leave any call first."],
+        [["Close Discord", () => getPhoenix("close")], ["Cancel", home]]);
+  },
+  getting() { working("get", [["Cancel", () => api("cancel")]]); },
+  downloaded() { working("get", []); },
+  cancelled() { home(); },
+  done(ok, message) {
+    if (ok && current === "uninstall") return screen("wyzcord is removed", [message], [["Done", home]]);
+    if (ok) return screen("wyzcord is ready", [message], [["Open Discord", openDiscord], ["Done", home]]);
+    const again = current === "get" ? () => getPhoenix("") : () => go(current);
+    screen(FAILED[current], [el("p", "bad", message), el("pre", null, logText.trim())],
+      [["Try again", again], ["Get help", () => api("open_url", "https://wyzcord.dev/discord")], ["Back", home]]);
+  },
+};
+
+function working(action, buttons) {
+  current = action; busy = true; logText = "";
+  const step = el("p", null, "Starting"), bar = el("div", "bar busy");
+  step.id = "step"; bar.appendChild(el("i"));
+  screen(DOING[action], [step, bar], buttons);
+}
+function go(action) { working(action, []); api("run", action); }
+function getPhoenix(answer) { api("get_phoenix", answer); }
+function askUninstall() {
+  busy = true;
+  screen("Remove wyzcord?", ["Discord closes, and opens normally again after that."], [["Uninstall", () => go("uninstall")], ["Cancel", home]]);
+}
+
+// pywebview may be ready before or after this script runs: ask either way
+if (window.pywebview && window.pywebview.api) api("refresh");
+window.addEventListener("pywebviewready", () => api("refresh"));
+</script>
+</body>
+</html>

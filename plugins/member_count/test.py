@@ -1,0 +1,169 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""MemberCount: the menu entry's answer, and the numbers native.c shows above the member list."""
+
+import pathlib
+import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "tests"))
+from helpers import METHOD_PATH, PATH, FakeApi, wait_for
+
+from parity_common import P, menu, turn_on
+
+mc = P["MemberCount"]
+
+
+def test_parity_member_count():
+    N = "MemberCount"
+    turn_on(N)
+    asked = []
+    mc.api = FakeApi(
+        {
+            "/guilds/5*": (
+                200,
+                {
+                    "id": "5",
+                    "name": "No Matter What",
+                    "approximate_member_count": 12345,
+                    "approximate_presence_count": 678,
+                },
+            )
+        },
+        asked,
+        record=METHOD_PATH,
+        miss=(403, {"message": "Missing Access"}),
+        fresh=True,
+    )
+
+    assert menu("server", N, "count", "5") == "No Matter What: 678 online, 12,345 members"
+    assert asked == [("GET", "/guilds/5?with_counts=true")]
+    assert menu("server", N, "count", "6") == "Couldn't read the server (403)."
+    print("MemberCount ok")
+
+
+def lines():
+    """{id: text}"""
+    rows = (line.split("\t") for line in mc.FILE.path.read_text(encoding="utf-8").splitlines() if "\t" in line)
+    return {int(k): v for k, v in rows}
+
+
+def opens(gid, *channels):
+    mc.on_send(37, {"subscriptions": {gid: {"channels": {c: [[0, 99]] for c in channels}}}})
+
+
+def update(gid, lid, groups, members, online, sync=True):
+    mc.on_dispatch(
+        "GUILD_MEMBER_LIST_UPDATE",
+        {
+            "guild_id": gid,
+            "id": lid,
+            "member_count": members,
+            "online_count": online,
+            "groups": [{"id": k, "count": n} for k, n in groups.items()],
+            "ops": [{"op": "SYNC" if sync else "UPDATE"}],
+        },
+    )
+
+
+def test_above_the_list():
+    turn_on(mc.NAME)
+    asked = []
+    counts = {"id": "77", "approximate_member_count": 50, "approximate_presence_count": 9}
+    mc.api = FakeApi({"/guilds/77*": (200, counts)}, asked, record=METHOD_PATH, miss=(403, {}), fresh=True)
+    mc.on_dispatch("READY", {"guilds": [{"id": "70", "member_count": 1234}, {"id": "71", "unavailable": True}]})
+    assert lines()[70] == "- 1,234 -" and 71 not in lines()
+
+    opens("70", "700")
+    update("70", "everyone", {"1": 5, "online": 600, "offline": 900}, 1235, 640)
+    opens("70", "700", "701")
+    update("70", "abc", {"online": 3, "offline": 1}, 1235, 640)
+    assert lines()[70] == "640 1,235 -"
+    assert lines()[700 | mc.OWN_LIST] == "605" and lines()[701 | mc.OWN_LIST] == "3"
+    update("70", "abc", {"online": 4, "offline": 0}, 1235, 641, sync=False)
+    assert lines()[701 | mc.OWN_LIST] == "4" and lines()[700 | mc.OWN_LIST] == "605"
+
+    opens("70", "702")
+    update("70", "everyone", {"online": 606}, 1235, 641, sync=False)
+    assert 702 | mc.OWN_LIST not in lines()
+
+    def member(uid, status):
+        return {"user_id": uid, "presence": {"status": status}}
+
+    people = [member("1", "online"), member("2", "offline"), member("3", "dnd")]
+    mc.on_dispatch("THREAD_MEMBER_LIST_UPDATE", {"guild_id": "70", "thread_id": "710", "members": people})
+    assert lines()[710 | mc.OWN_LIST] == "2"
+    mc.on_dispatch("PRESENCE_UPDATE", {"user": {"id": "2"}, "status": "idle"})
+    assert lines()[710 | mc.OWN_LIST] == "3"
+    mc.on_dispatch(
+        "THREAD_MEMBERS_UPDATE", {"id": "710", "added_members": [member("4", "idle")], "removed_member_ids": ["1", "2"]}
+    )
+    assert lines()[710 | mc.OWN_LIST] == "2"
+    mc.on_dispatch("THREAD_MEMBERS_UPDATE", {"id": "711", "added_members": [member("4", "idle")]})
+    assert 711 | mc.OWN_LIST not in lines()
+
+    real, mc.wyzcord_guilds.voice_counts = mc.wyzcord_guilds.voice_counts, lambda: {"70": 7}
+    try:
+        mc.on_dispatch("VOICE_STATE_UPDATE", {})
+        assert lines()[70] == "641 1,235 7"
+    finally:
+        mc.wyzcord_guilds.voice_counts = real
+
+    mc.on_command("count 70")
+    mc.on_dispatch("READY", {"guilds": [{"id": "77", "member_count": 51}]})
+    assert lines()[77] == "- 51 -"
+    mc.on_command("count 77")
+    mc.on_command("count 77")
+    mc.on_command("count x")
+    assert wait_for(lambda: lines().get(77) == "9 51 -")
+    everyone = ("GET", "/users/@me/guilds?with_counts=true")
+    assert asked == [everyone, ("GET", "/guilds/77?with_counts=true")]
+
+    mc.on_dispatch("GUILD_DELETE", {"id": "77", "unavailable": True})
+    assert 77 in lines()
+    mc.on_dispatch("GUILD_DELETE", {"id": "70"})
+    assert not {70, 700 | mc.OWN_LIST, 701 | mc.OWN_LIST} & set(lines())
+    print("MemberCount above the list ok")
+
+
+def test_all_servers_at_once():
+    turn_on(mc.NAME)
+    asked = []
+
+    def counts(i):
+        return {"id": str(i), "approximate_member_count": 100 + i, "approximate_presence_count": i}
+
+    path = "/users/@me/guilds?with_counts=true"
+    mc.api = FakeApi({path: (200, [counts(i) for i in range(20, 60)])}, asked, record=PATH, miss=(403, {}))
+    mc.listed.update(at=-1e9, failed=False)
+    mc.on_dispatch("READY", {"guilds": [{"id": "20", "member_count": 7}]})
+    for i in range(20, 60):
+        mc.on_command(f"count {i}")
+    assert wait_for(lambda: lines().get(59) == "59 159 -") and lines()[20] == "20 7 -"
+    assert asked == [path], asked
+    mc.on_command("count 61")
+    assert wait_for(lambda: len(asked) == 2) and asked[1] == "/guilds/61?with_counts=true"
+
+    # no answer: not one for each server instead
+    mc.listed.update(at=-1e9)
+    mc.api = FakeApi({path: (429, {"retry_after": 5})}, asked, record=PATH)
+    for i in (62, 63, 64):
+        mc.look(str(i))
+    assert asked[2:] == [path], asked
+    print("MemberCount for all servers ok")
+
+
+def test_voice_counts():
+    g = mc.wyzcord_guilds
+    g.voice.update({"1": ("90", "900"), "2": ("90", "901"), "3": ("91", "902")})
+    g.channels["901"] = {"hidden": True}
+    assert g.voice_counts()["90"] == 1 and g.voice_counts()["91"] == 1
+    for u in "123":
+        del g.voice[u]
+    del g.channels["901"]
+    print("voice counts ok")
+
+
+if __name__ == "__main__":
+    test_parity_member_count()
+    test_above_the_list()
+    test_all_servers_at_once()
+    test_voice_counts()

@@ -1,0 +1,111 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The clicked role, its colours and icon, for the role-menu plugins. Profiles don't say which server their roles are
+in; on_response() learns that from the answers."""
+
+import colorsys
+import re
+
+import wyzcord_guilds
+from wyzcord_api import CDN, copy_text, menu_update, role_guild
+
+PROFILE = re.compile(r"^/users/\d+/profile$")
+
+
+def find(guild_id, role_id):
+    """(guild id, role dict); either is None if not found. May ask Discord, so call it from the click's thread."""
+    gid = guild_id or role_guild(role_id)
+    if not gid:
+        return None, None
+    role = wyzcord_guilds.roles(gid).get(str(role_id)) or wyzcord_guilds.roles(gid, ask=True).get(str(role_id))
+    return gid, role
+
+
+def known(role_id):
+    """None if not seen. Never asks Discord."""
+    gid = role_guild(role_id)
+    return wyzcord_guilds.roles(gid).get(str(role_id)) if gid else None
+
+
+def icons_show(role_id):
+    """False if the server is known to have none (Discord gives them from boost level 2)."""
+    g = wyzcord_guilds.guild(role_guild(role_id)) or {}
+    return g.get("features") is None or "ROLE_ICONS" in g["features"] or (g.get("premium_tier") or 0) >= 2
+
+
+def colours(role):
+    """0xRRGGBB, main one first; two or three for a gradient."""
+    got = []
+    c = role.get("colors") if isinstance(role.get("colors"), dict) else {}
+    for key in ("primary_color", "secondary_color", "tertiary_color"):
+        if isinstance(c.get(key), int) and c[key] and c[key] not in got:
+            got.append(c[key])
+    if not got and isinstance(role.get("color"), int) and role["color"]:
+        got.append(role["color"])
+    return got
+
+
+def spell(value, fmt="hex"):
+    """ "#rrggbb", "rgb(r, g, b)" or "hsl(h, s%, l%)"."""
+    r, g, b = (value >> 16) & 255, (value >> 8) & 255, value & 255
+    if fmt == "rgb":
+        return f"rgb({r}, {g}, {b})"
+    if fmt == "hsl":
+        h, light, s = colorsys.rgb_to_hls(r / 255, g / 255, b / 255)
+        return f"hsl({round(h * 360)}, {round(s * 100)}%, {round(light * 100)}%)"
+    return f"#{value:06x}"
+
+
+def icon_url(role, fmt="png", size=512):
+    """None if it has none, or an emoji."""
+    icon = role.get("icon")
+    if not icon:
+        return None
+    fmt = fmt if fmt in ("png", "webp", "jpg") else "png"
+    return f"{CDN}/role-icons/{role['id']}/{icon}.{fmt}?size={size}"
+
+
+def copy_colour(guild_id, role_id, fmt="hex"):
+    """Returns what to tell the user."""
+    _gid, role = find(guild_id, role_id)
+    if not role:
+        return "Couldn't find that role."
+    found = colours(role)
+    if not found:
+        return f"{role.get('name') or 'That role'} has no colour."
+    text = " ".join(spell(c, fmt) for c in found)
+    return f"Copied {text}" if copy_text(text) else f"Couldn't reach the clipboard; here it is: {text}"
+
+
+# for the plugins that use this module
+EVENTS = ("READY", "GUILD_CREATE", "GUILD_UPDATE", "GUILD_ROLE_CREATE", "GUILD_ROLE_UPDATE")
+
+
+def on_dispatch(event, data):
+    if event not in EVENTS or not isinstance(data, dict):
+        return
+    if event == "READY":
+        servers = data.get("guilds") or []
+    elif event == "GUILD_UPDATE":  # it may have won or lost role icons
+        servers = [{"roles": list(wyzcord_guilds.roles(data.get("id")).values())}]
+    else:
+        servers = [data if event == "GUILD_CREATE" else {"roles": [data.get("role")]}]
+    roles = [r for g in servers if isinstance(g, dict) for r in g.get("roles") or []]
+    menu_update("role", *(r["id"] for r in roles if isinstance(r, dict) and r.get("id")))
+
+
+def on_switch(on):
+    """Catches up on the roles seen while the plugin was off. The ones with an icon come last, as the menus keep the
+    newest answers."""
+    if on:
+        roles = [r for g in wyzcord_guilds.guild_ids() for r in wyzcord_guilds.roles(g).values()]
+        menu_update("role", *(r["id"] for r in sorted(roles, key=lambda r: bool(r["icon"] or r["unicode_emoji"]))))
+
+
+def on_response(req, data):
+    """The member's roles in a profile answer belong to its server."""
+    if not isinstance(data, dict) or not PROFILE.match(req.wyzcord_path):
+        return
+    member, there = data.get("guild_member"), data.get("guild_member_profile")
+    gid = there.get("guild_id") if isinstance(there, dict) else None
+    if gid and isinstance(member, dict) and isinstance(member.get("roles"), list):
+        wyzcord_guilds.note_roles(str(gid), member["roles"])

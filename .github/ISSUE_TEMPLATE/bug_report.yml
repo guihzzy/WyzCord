@@ -1,0 +1,48 @@
+name: Bug report
+description: Something in wyzcord doesn't work, or Phoenix crashes with it
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: And how to make it happen again, if you know. Name the plugin if it goes away when you switch one off.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: System
+      options:
+        - Windows x64
+        - Windows on ARM
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Linux x86-64
+        - Linux ARM64
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: wyzcord version and Phoenix build
+      description: Both are in Settings → wyzcord → Updater.
+    validations:
+      required: true
+
+  - type: textarea
+    id: plugins
+    attributes:
+      label: Plugins list
+      description: For a problem with a plugin. Settings → wyzcord → Plugins → Copy Plugins List, then paste it here.
+
+  - type: textarea
+    id: log
+    attributes:
+      label: wyzcord.log
+      description: |
+        The last lines. Settings → wyzcord → General → Logs Folder opens it, or look in .local/share/wyzcord in your home folder.
+        **Everyone can read this.** Never post your Discord token, and take out email addresses and messages first.
+      render: text

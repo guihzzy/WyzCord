@@ -1,0 +1,136 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The Phoenix functions wyzcord uses (enum fn), where they are in one build (struct build), and
+// the running build (B). The tables: builds_linux.h, windows/ and macos/native_builds.h.
+
+enum {
+    DIV_NEW,         // div(out, &Location) -> Div (0x88 bytes)
+    DIV_INTO_ANY,    // Div::into_any_element(out, div) -> AnyElement (32 bytes)
+    TRANSLATE,       // t!(out, key, key_len, key_hash, &fallback) -> SharedString (24 bytes)
+    RUST_ALLOC,      // __rust_alloc(size, align) -> ptr: Rust frees what we give it, so Rust allocates it
+    PAGE_SELECTED,   // selected(page: u8) -> u8: which sidebar row is lit for a page
+    SIDEBAR_ROW,     // row(out, id, id_len, &label, icon: u16, selected, danger, &closure) -> entry (Log Out's)
+    SIDEBAR_LOGOUT,  // the sidebar render's Log Out step: its stack layout (Vec of 0xa8-byte entries) is relied on
+    VEC_GROW,
+    NMENU,
+    NAME_RENDER = NMENU, // DisplayName::render(out: AnyElement, self, window, cx): every display name
+    ICON_RENDER,     // mana Icon::render(out: AnyElement, &Icon, &style, cx)
+    THEME,           // cx -> theme state (where an icon's style comes from)
+    NAME_VIEW,       // the element around a DisplayName: request_layout(out, self, .., window, ..)
+    // used by several features; each checks what it uses
+    CHILDREN_PUSH,   // the push onto a Div's children (div + 0x40, &AnyElement)
+    DIV_FLEX,
+    DIV_FLEX_COL,    // Div::flex_col(out, div) -> Div: children top to bottom
+    // where settings pages are views made of nodes (2.0.101989 on)
+    PHX_RENDER,      // PhoenixPage::render(&page, &cx) -> node: wyzcord's page shows in its place
+    SIDEBAR_RENDER,  // the sidebar's render: its frame (settings state, Log Out's entry) is relied on
+    NODE_NEW,        // () -> node (Rc<RefCell<NodeData>>): an empty div
+    NODE_ADD,        // (parent, child) -> parent
+    NODE_FLEX,
+    NODE_COL,
+    NODE_GAP,        // (node, gap: f32) -> node
+    REM,             // (n: u8) -> f32: n spacing units, in pixels
+    TITLE_TEXT,      // (&SharedString, style) -> node: a page title
+    DESC_TEXT,       // (&SharedString, style) -> node: a page description
+    SWITCH_ROW,      // the System page's switch row: (id, id_len, &label, &desc, checked, disabled, style) -> node
+    SETTING_WRAP,    // (key, key_len, row) -> node: a row as a "setting"
+    GROUP,           // (&Vec<node>) -> node: rows in a card, lines between them
+    MSG_RC,          // Rc::new(SystemMsg): the switch row's click message
+    PHX_MSG,         // PhoenixPage's message handler: (&page, &Rc<dyn Any>, cx, window)
+    PHX_MSG2,        // the same, by value
+    SVG_RENDER,      // gpui's SvgRenderer::render(out, &args): loads the svg by path unless args bring the bytes
+    STR_OF,          // SharedString -> &str (ptr, len)
+    NVIEW,
+    // for testing, see install_showcase
+    LOGIN_FORM = NVIEW, // the sign-in form: (&view, ?, style) -> node
+    LOGIN_MSG,       // the sign-in view's message handler: (&view, &Rc<dyn Any>, cx, window)
+    NODE_FULL,
+    QR_COLUMN,
+    NSHOW,
+    // all four or none
+    TEXT_STYLE = NSHOW, // (node, style: u16) -> node: one of the theme's text styles (DESC_TEXT's is 15)
+    TEXT_COLOR,
+    TEXT_SET,
+    DIVIDER,         // (style) -> node: the line Discord draws between a page's sections
+    // with the four above: all or none
+    BG,
+    BORDER_1,
+    BORDER_COLOR,
+    ROUNDED,
+    PAD,
+    SIZE,
+    FLEX_WRAP,
+    ITEMS_CENTER,
+    ITEMS_START,
+    FLEX_1,
+    FLEX_NONE,
+    BUTTON_NEW,      // (out, id, id_len, &label) -> Button (0x260 bytes)
+    BUTTON_CLICK,    // (out, &button, &SystemMsg) -> Button: Rc's the message for its click
+    BUTTON_RENDER,   // (&button, style) -> node
+    NODE_ID,         // (node, id, id_len) -> node
+    MIN_W,
+    OVERFLOW_HIDDEN,
+    JUSTIFY_CENTER,
+    SVG_NEW_STR,     // (out, path, path_len, size px) -> Svg (0x38 bytes)
+    FLEX_ROW,
+    SVG_CHILD,
+    APP_NOTIFY,      // (app, id lo, id hi): gpui App::notify, redraws a view (not part of the looks)
+    // the sign-in form's email field
+    INPUT_NEW,       // (out[0x478], id, id_len, &String value) -> the input's settings
+    INPUT_RENDER,    // (out[0x470], &settings) -> the input, built
+    INPUT_NODE,      // (&{built, style}) -> node
+    // WhoReacted: avatars beside each reaction
+    REACTION_SLOT,   // a reaction pill's slot: (out: Div, &{Rc<dyn Fn> pill closure, ..}, window, &cx)
+    PILL_CONTENTS,   // a pill's emoji + count row: (row: node, &parts) -> node
+    NODE_IMAGE,      // an image leaf: (out, &url: small string, side: f32, round: bool)
+    NODE_PUSH,
+    NODE_MARGIN_LEFT,
+    CURRENT_VIEW,    // Window::current_view(): not called, its bytes prove where the views being drawn are
+    SYNC_THEMES,     // (NULL, app) -> bool: what Phoenix calls when you pick another theme
+    REFRESH,         // (app): gpui App::refresh_windows, draws every window in full
+    PAGE_SCROLL,     // (id, id_len, node, bool) -> node: the box a Settings page scrolls in (optional)
+    PAINT_QUAD,      // (window, &PaintQuad): gpui Window::paint_quad, every box Phoenix paints (optional: gradients)
+    REGION_RENDER,   // the render of one region of the window: native/regions.h (optional: colours for single parts)
+    NALL
+};
+
+// One Phoenix build: its functions and the few data offsets that move between builds.
+// Address 0: not known in that build, and what needs it stays off.
+struct fn {
+    uintptr_t addr;
+    size_t len;
+    uint64_t fnv;
+};
+struct build {
+    const char *version;
+    struct fn fn[NALL];
+    uintptr_t div_location;   // the `Location` (file, line, column) Discord's switch row passes to div()
+    uintptr_t icon_list;
+    uint32_t state_page;      // settings state: which page is open (one byte)
+    long logout_entries;      // the sidebar's Vec, from Log Out's entry, in the sidebar render's frame
+    uintptr_t msg_vtable;
+    long logout_state;        // -> settings state, from Log Out's entry, in the sidebar render's frame
+    uintptr_t input_msg_vtable;
+    uintptr_t token_names;    // QuickCSS: the colour tokens' names, &[&str] in palette order (see palette_names)
+    uint32_t ntokens;
+    uint64_t tokens_fnv;      //   fnv1a of every name, each followed by '\n'
+    uintptr_t themes;
+};
+
+#ifdef __APPLE__
+#include "../../macos/native_builds.h"
+#else
+// tools/re/port.py finds the functions of a new build, tools/re/phx.py helps with the rest.
+#ifdef _WIN32
+#include "../../windows/native_builds.h"
+#else
+#include "builds_linux.h"
+#endif
+#endif
+#include "layout.h"
+#include "builds_canary.h"
+#define NBUILDS (sizeof BUILDS / sizeof *BUILDS)
+static const struct build *B;
+#define FN (B->fn)
+
+static uintptr_t base;
+#define at(f) CODE(base + FN[f].addr)

@@ -1,0 +1,108 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""core/files.py and the settings file: writes are whole, none is lost, and an unreadable settings.json is never
+overwritten."""
+
+import json
+import os
+import pathlib
+import threading
+
+import parity_common  # noqa: F401  (loads wyzcord with a temp settings folder)
+
+import files
+import wyzcord
+import settings_store
+
+
+def test_write_atomic():
+    path = wyzcord.CONFIG.parent / "sub" / "note.txt"
+    files.write_atomic(path, "caf\u00e9\n")
+    files.write_atomic(path, "two\n")
+    assert path.read_bytes() == b"two\n"
+    assert [p.name for p in path.parent.iterdir()] == ["note.txt"]
+    assert os.name == "nt" or path.stat().st_mode & 0o777 == 0o600  # it may hold an API key
+
+
+def test_settings_changes_at_once():
+    wyzcord.CONFIG.write_text(json.dumps({"plugins": {}, "ui": {"kept": 1}}))
+    names = [f"P{i}" for i in range(40)]
+    threads = [threading.Thread(target=wyzcord.set_plugin, args=(n, True)) for n in names]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    data = json.loads(wyzcord.CONFIG.read_text(encoding="utf-8"))
+    assert sorted(data["plugins"]) == sorted(names)
+    assert data["ui"] == {"kept": 1}
+
+
+def test_slow_reader_keeps_new_settings():
+    """It read the file before the change."""
+    wyzcord.CONFIG.write_text(json.dumps({"plugins": {"Old": True}}))
+    read, go = threading.Event(), threading.Event()
+    load = settings_store.load_settings
+
+    def slow_load():
+        data = load()
+        if threading.current_thread().name == "slow":
+            read.set()
+            go.wait(1)
+        return data
+
+    settings_store.load_settings = slow_load
+    try:
+        slow = threading.Thread(target=wyzcord.settings, name="slow")
+        slow.start()
+        read.wait(5)
+        wyzcord.CONFIG.write_text(json.dumps({"plugins": {"New": True}}))
+        threading.Timer(0.2, go.set).start()
+        assert wyzcord.settings()["plugins"] == {"New": True}
+        slow.join()
+        assert settings_store._cache["data"]["plugins"] == {"New": True}
+    finally:
+        settings_store.load_settings = load
+
+
+def test_broken_settings_are_kept():
+    wyzcord.CONFIG.write_text('{"plugins": {"Mine": true')
+    wyzcord.set_plugin("Other", True)
+    assert json.loads(wyzcord.CONFIG.read_text(encoding="utf-8"))["plugins"] == {"Other": True}
+    assert "Mine" in wyzcord.CONFIG.with_name("settings.broken.json").read_text(encoding="utf-8")
+
+
+def test_unreadable_settings_are_left_alone():
+    wyzcord.CONFIG.write_text(json.dumps({"plugins": {"Mine": True}}))
+
+    def refuse(action, seconds=0):
+        raise PermissionError(13, "in use")
+
+    kept, wyzcord.retry = wyzcord.retry, refuse
+    try:
+        wyzcord.set_plugin("Other", True)
+        raise AssertionError("saved over a file it couldn't read")
+    except PermissionError:
+        pass
+    finally:
+        wyzcord.retry = kept
+    assert json.loads(wyzcord.CONFIG.read_text(encoding="utf-8"))["plugins"] == {"Mine": True}
+
+
+def test_reads_name_their_encoding():
+    """Without one Windows reads in its ANSI code page, so non-ASCII text breaks only there."""
+    root = pathlib.Path(__file__).resolve().parents[1]
+    bare = ".read_text" + "()"
+    found = [
+        str(f.relative_to(root))
+        for top in ("core", "plugins", "tests", "tools", "windows", "macos")
+        for f in sorted((root / top).rglob("*.py"))
+        if bare in f.read_text(encoding="utf-8")
+    ]
+    assert not found, f"{bare} without an encoding in {', '.join(found)}"
+
+
+if __name__ == "__main__":
+    test_write_atomic()
+    test_settings_changes_at_once()
+    test_slow_reader_keeps_new_settings()
+    test_broken_settings_are_kept()
+    test_unreadable_settings_are_left_alone()
+    test_reads_name_their_encoding()
+    print("files ok")

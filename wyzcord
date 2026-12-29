@@ -1,0 +1,215 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# wyzcord for Linux: starts the proxy, then Discord Phoenix with LD_PRELOAD=wyzcord_preload.so.
+set -euo pipefail
+
+WYZCORD_DIR=$(dirname "$(readlink -f "$0")")
+. "$WYZCORD_DIR/launchers/common.sh"
+
+# DiscordDevelopm(ent) is the only one Discord builds for ARM64 Linux; process names are cut at 15
+# characters
+PHX_NAMES=(discord-phoenix DiscordDevelopm)
+
+# The newest Phoenix of the Discord to use (KEY), else the development channel's. One without its
+# program is still being downloaded.
+CONFIG=$HOME/.config
+PHX= PHX_BIN= KEY=
+builds() { printf '%s\n' "$CONFIG/$1"/phoenix-* | sort -rV | sed "s|^|$2 |"; }
+while read -r key dir; do
+    for b in discord-phoenix DiscordDevelopment; do
+        if [[ -n $dir && -x $dir/bin/$b ]]; then KEY=$key PHX=$dir PHX_BIN=$dir/bin/$b; break 2; fi
+    done
+done < <(if [[ -n ${WYZCORD_PHOENIX:-} ]]; then
+    case $WYZCORD_PHOENIX in */discordptb/*) key=ptb ;; */discordcanary/*) key=canary ;; *) key=stable ;; esac
+    echo "$key ${WYZCORD_PHOENIX%/}"
+else
+    for key in $(discords_to_try "$CONFIG"); do builds "$(discord_data "$key")" "$key"; done
+    builds discorddevelopment development
+fi)
+[[ -n $KEY ]] || KEY=$(recorded_discord)   # no Phoenix there now, but one can still be open
+KEY=${KEY:-stable}
+
+only_canary() {
+    [[ -z $PHX_BIN && -z ${WYZCORD_PHOENIX:-} ]] && ! canary_works || return 1
+    [[ $(WYZCORD_CANARY=1 discords_to_try "$CONFIG") == *canary ]] || return 1
+    compgen -G "$CONFIG/discordcanary/phoenix-*/bin/discord-phoenix" >/dev/null
+}
+
+# Not in a container or sandbox: another one would keep Discord from ever opening. Another Discord's
+# Phoenix has the same process name but isn't ours, unless we started it. The proxy counts every
+# one.
+phoenix_pids() {
+    local n p ns key exe config
+    ns=$(readlink /proc/self/ns/pid)
+    config=$(readlink -f "$CONFIG" || true)
+    for n in "${PHX_NAMES[@]}"; do
+        for p in $(pgrep -u "$UID" -x "$n"); do
+            [[ $(readlink "/proc/$p/ns/pid" 2>/dev/null) == "$ns" ]] || continue
+            exe=$(readlink "/proc/$p/exe" 2>/dev/null) || continue   # it has ended
+            for key in stable ptb canary; do
+                [[ -n $KEY && $key != "$KEY" && $exe == "$config/$(discord_data "$key")"/* ]] || continue
+                grep -qz '^WYZCORD_PORT=' "/proc/$p/environ" 2>/dev/null || continue 2
+            done
+            echo "$p"
+        done
+    done
+}
+
+# an update of a git checkout that was cut short: undo it (core/git_update.py), and go on with the
+# wyzcord that is there then
+UPDATE=$WYZCORD_DIR.wyzcord-update
+if [[ -f $UPDATE/git-update.json && ${1:-} != --proxy-daemon ]]; then
+    said=$(/usr/bin/python3 "$UPDATE/wyzcord/core/git_update.py" "$WYZCORD_DIR") || true
+    if [[ -n $said ]]; then tell "$said"; fi
+    if [[ ! -f $UPDATE/git-update.json ]]; then exec bash "$WYZCORD_DIR/wyzcord" "$@"; fi
+fi
+
+if [[ "${1:-}" == "update" ]]; then
+    run_python "$WYZCORD_DIR/core/update_command.py" || exit 1
+    # also when the update had only waited for this
+    if phoenix_running && proxy_is_stale; then
+        echo "wyzcord: restarting Discord"
+        exec bash "$WYZCORD_DIR/wyzcord" --restart
+    fi
+    exit 0
+fi
+
+if [[ "${1:-}" == "--restart" ]]; then
+    close_for_restart "${2:-}"
+    set --
+fi
+
+# system python: it needs GTK
+if [[ "${1:-}" == "settings" ]]; then
+    if ! /usr/bin/python3 -c 'import gi' 2>/dev/null; then
+        echo "wyzcord: this window needs Python with GTK. Everything in it is also in Discord: Settings, wyzcord." >&2
+        exit 1
+    fi
+    setsid /usr/bin/python3 "$WYZCORD_DIR/settings/wyzcord_settings.py" </dev/null >>"$DATA/settings.log" 2>&1 &
+    exit 0
+fi
+
+case "${1:-}" in
+    inject|uninject|repair|status) run_python "$WYZCORD_DIR/core/launcher.py" "$1"; exit ;;
+esac
+
+# From the Discord entry or the `discord` command after `wyzcord inject`. ARGS are what the normal
+# Discord gets (`--url -- discord://...`): Phoenix only needs the link.
+if [[ "${1:-}" == "--discord" ]]; then
+    shift
+    if [[ -z "$PHX_BIN" ]]; then
+        before=$(recorded_discord)
+        leave_canary
+        while read -r real; do
+            grep -q '^# wyzcord-launcher:' "$real" 2>/dev/null && continue   # our own wrapper
+            exec "$real" "$@"
+        done < <(case $before in ptb) type -ap discord-ptb ;; canary) type -ap discord-canary ;; esac
+            type -ap discord)
+        if only_canary; then tell "$NO_CANARY"; exit 1; fi
+        echo "wyzcord: neither Phoenix nor the normal Discord is installed" >&2
+        exit 1
+    fi
+    links=()
+    for a in "$@"; do if [[ $a == discord:* ]]; then links+=("$a"); fi; done
+    set -- "${links[@]}"
+fi
+
+if [[ -z "$PHX_BIN" ]]; then
+    leave_canary
+    if only_canary; then tell "$NO_CANARY"; else tell "no Discord Phoenix found in ~/.config/discord/phoenix-*"; fi
+    exit 1
+fi
+
+if [[ "${1:-}" == "--proxy-daemon" ]]; then
+    KEY=
+    run_proxy_daemon
+fi
+
+# without_wyzcord WHY ARGS: wyzcord can't start, which must not keep anyone from Discord
+without_wyzcord() {
+    tell "wyzcord couldn't start, so Discord opens without it. Run the wyzcord installer to repair it. ($1)"
+    shift
+    setsid "$PHX_BIN" "$@" >>"$DATA/phoenix.log" 2>&1 </dev/null &
+    exit 0
+}
+
+# By Phoenix's CPU, from its ELF header (e_machine). Releases carry both libraries.
+case $(od -An -tu2 -j18 -N2 "$PHX_BIN" | tr -d ' ') in
+    62) PRELOAD=$WYZCORD_DIR/preload/wyzcord_preload.so ;;
+    183) PRELOAD=$WYZCORD_DIR/preload/wyzcord_preload.aarch64.so ;;
+    *) echo "wyzcord: $PHX_BIN is for a CPU wyzcord doesn't support (x86-64 and ARM64 only)" >&2; exit 1 ;;
+esac
+if [[ -f $WYZCORD_DIR/preload/Makefile ]] && command -v make >/dev/null; then
+    make -s -C "$WYZCORD_DIR/preload" || true
+fi
+[[ -f $PRELOAD ]] || without_wyzcord "$PRELOAD is missing" "$@"
+
+[[ -n ${WYZCORD_PHOENIX:-} || $KEY == development ]] || move_shortcuts "$KEY"
+restart_stale_proxy
+start_proxy "$0" || without_wyzcord "See $DATA/proxy.log" "$@"
+
+# Phoenix's TLS (rustls) reads SSL_CERT_FILE. Only Phoenix trusts the proxy's certificate, not the
+# system.
+mapfile -t SYSTEM < <(SSL_CERT_FILE='' certificates)
+cat "$DATA/mitmproxy/mitmproxy-ca-cert.pem" "${SYSTEM[@]}" >"$DATA/ca-bundle.pem"
+
+# While the normal (Electron) Discord runs, Phoenix hands over to it and quits.
+electron_pids() {
+    local exe
+    for p in /proc/[0-9]*; do
+        exe=$(readlink "$p/exe" 2>/dev/null) || continue
+        [[ $exe == "$CONFIG/$(discord_data "$KEY")"/app-*/Discord* ]] || continue
+        tr '\0' ' ' <"$p/cmdline" 2>/dev/null | grep -q -- '--type=' && continue   # its helpers
+        echo "${p#/proc/}"
+    done
+}
+mapfile -t ELECTRON < <(electron_pids)
+if (( ${#ELECTRON[@]} )); then
+    echo "wyzcord: closing the normal Discord first"
+    kill "${ELECTRON[@]}" 2>/dev/null || true
+    for _ in $(seq 50); do
+        [[ -z "$(electron_pids)" ]] && break
+        sleep 0.2
+    done
+fi
+
+# setsid: Phoenix keeps running when you close this terminal
+start_phoenix() {
+    LD_PRELOAD="$PRELOAD${LD_PRELOAD:+:$LD_PRELOAD}" \
+    WYZCORD_PORT=$PORT \
+    SSL_CERT_FILE="$DATA/ca-bundle.pem" \
+        setsid "$@" >>"$DATA/phoenix.log" 2>&1 </dev/null &
+}
+
+# Already open (maybe in the tray): a second Phoenix hands over to it and quits. Without wyzcord's
+# native part, whose files are the first one's.
+hand_over() {
+    local pids=$1 p ours=0 new
+    shift
+    for p in $pids; do
+        if grep -qz '^WYZCORD_PORT=' "/proc/$p/environ" 2>/dev/null; then ours=1; fi
+    done
+    if (( ! ours )); then
+        tell "Discord is already open without wyzcord. Quit it (tray icon, Quit Discord), then open wyzcord."
+        exit 1
+    fi
+    echo "wyzcord: Phoenix is already open"
+    start_phoenix env WYZCORD_NATIVE=0 "$PHX_BIN" "$@"
+    new=$!
+    for _ in $(seq 40); do kill -0 $new 2>/dev/null || break; sleep 0.2; done
+    if kill -0 $new 2>/dev/null; then   # the first one was quitting: start again, with the native part
+        kill $new
+        wait_while kill -0 $new 2>/dev/null
+    elif tail -n 5 "$DATA/phoenix.log" | grep -q "didn't take this launch"; then
+        tell "Discord is open but doesn't answer. End it in your system monitor (process ${pids% }), then open wyzcord."
+        exit 1
+    else
+        exit 0
+    fi
+}
+OPEN=$(phoenix_pids | tr '\n' ' ')
+if [[ -n $OPEN ]]; then hand_over "$OPEN" "$@"; fi
+
+echo "wyzcord: starting $(basename "$PHX")"
+echo "        plugin log: $DATA/wyzcord.log   Phoenix output: $DATA/phoenix.log"
+start_phoenix "$PHX_BIN" "$@"

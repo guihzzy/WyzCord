@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>How to install plugins on Discord Phoenix · wyzcord</title>
+<meta name="description" content="Get plugins on Discord Phoenix in about a minute, on Windows, Linux and Mac. The installer can get Phoenix for you too.">
+<meta property="og:title" content="How to install plugins on Discord Phoenix · wyzcord">
+<meta property="og:description" content="Get plugins on Discord Phoenix in about a minute, on Windows, Linux and Mac. The installer can get Phoenix for you too.">
+<meta property="og:image" content="https://wyzcord.dev/assets/banner.png">
+<meta property="og:url" content="https://wyzcord.dev/install/">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:site" content="@wyzcordapp">
+<link rel="canonical" href="https://wyzcord.dev/install/">
+<meta name="theme-color" content="#01000b">
+<link rel="icon" href="../assets/icon.svg" type="image/svg+xml">
+<link rel="preload" href="../assets/fonts/inter-tight.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../style.css?v=1225A">
+</head>
+<body>
+<div class="clouds" id="clouds" aria-hidden="true">
+  <div class="back"></div>
+  <div class="bunnies">
+    <picture><source srcset="../assets/bunnies/sleep-still.webp" media="(prefers-reduced-motion: reduce)"><img src="../assets/bunnies/sleep.webp" alt="" width="128" height="128"></picture>
+    <picture><source srcset="../assets/bunnies/nom-still.webp" media="(prefers-reduced-motion: reduce)"><img src="../assets/bunnies/nom.webp" alt="" width="128" height="128"></picture>
+    <picture><source srcset="../assets/bunnies/party-still.webp" media="(prefers-reduced-motion: reduce)"><img src="../assets/bunnies/party.webp" alt="" width="128" height="128"></picture>
+  </div>
+  <div class="front"></div>
+</div>
+
+<header class="top">
+  <a class="mark" href="../"><picture><source srcset="../assets/logo.svg" media="(prefers-reduced-motion: reduce)"><img src="../assets/logo-moving.webp" alt="" width="30" height="30"></picture><span>on<b>cord</b></span></a>
+  <nav id="nav">
+    <a href="../">Home</a>
+    <a href="../plugins/">Plugins</a>
+    <a href="../vencord/">Vencord</a>
+    <a href="../safety/">Safety</a>
+    <a href="https://wyzcord.dev/discord">Discord</a>
+    <a href="https://x.com/wyzcordapp">Twitter</a>
+    <a href="https://github.com/guihzzy/WyzCord">GitHub</a>
+  </nav>
+  <a class="get" href="../install/" aria-current="page">Install</a>
+  <button class="menu" id="menu" type="button" aria-label="Menu" aria-expanded="false" aria-controls="nav"><span></span></button>
+</header>
+
+<main class="page">
+  <h1>How to install plugins on Discord Phoenix</h1>
+  <p class="lead">You need wyzcord, and its installer does the rest. No Phoenix yet? It can get that for you too.</p>
+  <img class="shot" src="../assets/shot-installer.webp" alt="The wyzcord installer with its Install wyzcord button" width="844" height="531">
+
+  <h2>Windows</h2>
+  <ol>
+    <li>Download the installer and open it.</li>
+    <li>Press <b>Install wyzcord</b>. Discord closes while it installs.</li>
+    <li>Open Discord.</li>
+  </ol>
+  <div class="actions"><a class="button" href="https://github.com/guihzzy/WyzCord/releases/latest/download/wyzcord-installer.exe">Download the installer</a></div>
+  <p>Windows may say that it doesn't know the app, because the installer isn't signed yet. Click <b>More info</b>, then <b>Run anyway</b>. Only do that if you got it from wyzcord.dev or our GitHub.</p>
+
+  <h2>Linux</h2>
+  <ol>
+    <li>Download the installer.</li>
+    <li>Unpack it.</li>
+    <li>Open <b>Install wyzcord</b>. If your desktop asks, let it run.</li>
+    <li>Press <b>Install wyzcord</b>. Discord closes while it installs.</li>
+    <li>Open Discord.</li>
+  </ol>
+  <div class="actions"><a class="button" href="https://github.com/guihzzy/WyzCord/releases/latest/download/wyzcord-installer-linux.tar.gz">Download the installer</a> <a class="link" href="https://github.com/guihzzy/WyzCord/releases/latest/download/wyzcord-installer-linux-arm64.tar.gz">For ARM64</a></div>
+
+  <h2>Mac</h2>
+  <ol>
+    <li>Download the installer and open the zip. The installer is inside.</li>
+    <li>Open it. Your Mac will stop it, because it isn't signed by Apple yet.</li>
+    <li>Go to <b>System Settings</b>, then <b>Privacy &amp; Security</b>, scroll down and click <b>Open Anyway</b>. Only do that if you got it from wyzcord.dev or our GitHub.</li>
+    <li>Press <b>Install wyzcord</b>, then open <b>wyzcord</b>.</li>
+  </ol>
+  <div class="actions"><a class="button" href="https://github.com/guihzzy/WyzCord/releases/latest/download/wyzcord-installer-macos.zip">Download the installer</a></div>
+  <p>It's for Macs with Apple silicon. On an Intel Mac, use the terminal.</p>
+
+  <h2>Linux and Mac with the terminal</h2>
+  <p>This does the same. Run it, then open <b>wyzcord</b>:</p>
+  <div class="command"><pre><code id="command">curl -fsSL https://wyzcord.dev/install.sh | bash</code></pre><button class="copy" id="copy" type="button">Copy</button></div>
+
+  <h2>Turn on your first plugin</h2>
+  <ol>
+    <li>Open Discord's settings.</li>
+    <li>Scroll to <b>wyzcord</b> and open <b>Plugins</b>.</li>
+    <li>Turn on what you like. Most of it works right away.</li>
+  </ol>
+  <p><a href="../plugins/">See all 151 plugins</a></p>
+
+  <h2>How do I remove it?</h2>
+  <p>Open the installer again and press <b>Uninstall</b>. Discord is back to normal after that.</p>
+  <p>Used the terminal? The installer above removes it too.</p>
+  <p>Your settings stay in <code>.config/wyzcord</code> in your user folder. Delete that folder if you don't want them any more.</p>
+
+  <h2>It doesn't work?</h2>
+  <p>Come to <a href="https://wyzcord.dev/discord">our Discord</a>, we'll help you.</p>
+</main>
+
+<footer>
+  <p>wyzcord isn't affiliated with Discord or Vencord. Client mods are against Discord's rules, so if you really care about your account, use an alt.</p>
+  <p class="links"><a href="../plugins/">All plugins</a> <i>·</i> <a href="../install/">How to install</a> <i>·</i> <a href="../vencord/">Vencord on Phoenix</a> <i>·</i> <a href="../safety/">Can I get banned?</a> <i>·</i> <a href="../privacy/">Privacy</a> <i>·</i> <a href="../credits/">Credits</a></p>
+  <p class="links"><a href="https://github.com/guihzzy/WyzCord">GitHub</a> <i>·</i> <a href="https://wyzcord.dev/discord">Discord</a> <i>·</i> <a href="https://x.com/wyzcordapp">Twitter</a> <i>·</i> <a href="https://github.com/guihzzy/WyzCord/releases">Releases</a> <i>·</i> <a href="https://github.com/guihzzy/WyzCord/blob/main/LICENSE">GPL-3.0</a></p>
+</footer>
+
+<script>
+document.getElementById("copy").addEventListener("click", e => {
+  navigator.clipboard.writeText(document.getElementById("command").textContent);
+  e.target.textContent = "Copied";
+});
+</script>
+<script src="../clouds.js?v=1225A"></script>
+</body>
+</html>

@@ -1,0 +1,105 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""GifProviderSwitcher: the GIF picker's calls answered by Giphy with the user's own key."""
+
+import json
+import pathlib
+import sys
+import urllib.parse
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "tests"))
+from parity_common import P, send, set_setting, turn_on
+
+import wyzcord_api
+
+
+def test_parity_gif_provider_switcher():
+    N = "GifProviderSwitcher"
+    g = P[N]
+    assert g.SETTINGS.defs["provider"]["default"] == "giphy"
+    assert g.SETTINGS.defs["giphyKey"]["default"] == ""
+
+    GIPHY_ITEM = {
+        "id": "g1",
+        "title": "Dog",
+        "url": "https://giphy.com/gifs/dog",
+        "images": {
+            "original": {"url": "https://media.giphy.com/o.gif"},
+            "fixed_height": {"mp4": "m.mp4", "webp": "w.webp", "width": "30", "height": "40"},
+            "fixed_height_still": {"url": "s.gif"},
+        },
+    }
+    calls = []
+    fail = {"on": False}
+
+    def fake(url):
+        calls.append(url)
+        if fail["on"]:
+            raise OSError("down")
+        u = urllib.parse.urlparse(url)
+        q = dict(urllib.parse.parse_qsl(u.query))
+        assert u.netloc == "api.giphy.com" and q["api_key"] == "my-giphy-key"
+        if u.path.endswith("/tags"):
+            return {"data": [{"name": "dogs"}]}
+        if u.path.endswith("/categories"):
+            return {"data": [{"name": "Animals", "gif": {"images": {"fixed_height": {"url": "a.gif"}}}}, {"name": "x"}]}
+        return {"data": [GIPHY_ITEM]}
+
+    g.fetch = fake
+
+    turn_on()
+    f, _ = send("GET", "/api/v9/gifs/search?q=cat&media_format=webm&locale=en-US")
+    assert f.response is None and not calls
+
+    turn_on(N)
+    f, _ = send("GET", "/api/v9/gifs/search?q=cat&media_format=webm&locale=pt-BR")
+    assert f.response is None and not calls
+
+    # Tenor's API is gone
+    wyzcord_api.save_config(N, {"provider": "tenor", "tenorKey": "old"})
+    assert g.SETTINGS.store.provider == "giphy"
+    f, _ = send("GET", "/api/v9/gifs/search?q=cat")
+    assert f.response is None and not calls
+
+    g.SETTINGS.set("giphyKey", "my-giphy-key")
+    f, _ = send("GET", "/api/v9/gifs/search?q=dog&media_format=mp4&locale=zh-TW")
+    assert "lang=zh-TW" in calls[-1] and "offset=0" in calls[-2] and "offset=50" in calls[-1]  # 100 = two pages
+    gif = json.loads(f.response.content)[0]
+    assert gif == {
+        "id": "g1",
+        "title": "Dog",
+        "url": "https://giphy.com/gifs/dog",
+        "gif_src": "https://media.giphy.com/o.gif",
+        "src": "m.mp4",
+        "width": 30,
+        "height": 40,
+        "preview": "s.gif",
+    }, gif
+    f, _ = send("GET", "/api/v9/gifs/trending")
+    assert json.loads(f.response.content)["categories"] == [{"name": "Animals", "src": "a.gif"}]
+    n = len(calls)
+    send("GET", "/api/v9/gifs/trending")
+    assert len(calls) == n
+    f, _ = send("GET", "/api/v9/gifs/suggest?q=d")
+    assert json.loads(f.response.content) == ["dogs"]
+    n = len(calls)
+    f, _ = send("POST", "/api/v9/gifs/select", {"id": "g1", "q": "dog"})
+    assert f.response.status_code == 204 and len(calls) == n
+
+    fail["on"] = True
+    f, _ = send("GET", "/api/v9/gifs/search?q=x")
+    assert f.response is None
+    n = len(calls)
+    f, _ = send("GET", "/api/v9/gifs/search?q=y")
+    assert f.response is None and len(calls) == n
+    fail["on"] = False
+
+    set_setting(N, "provider", "klipy")
+    f, _ = send("GET", "/api/v9/gifs/search?q=x")
+    assert f.response is None
+    f, _ = send("GET", "/api/v9/users/@me")
+    assert f.response is None
+    print("GifProviderSwitcher ok")
+
+
+if __name__ == "__main__":
+    test_parity_gif_provider_switcher()

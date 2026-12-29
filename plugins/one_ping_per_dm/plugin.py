@@ -1,0 +1,162 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Parts are based on Vencord's OnePingPerDM (index.ts), GPL-3.0-or-later,
+# Copyright (c) 2023 Vendicated and contributors.
+# Other parts are based on phoecord's one_ping_per_dm.rs, GPL-3.0-or-later,
+# Copyright (C) 2026 Cheterin Group. Changed for wyzcord, December 2026.
+"""Lets a DM ping for its first unread message only. Each further one gets the SUPPRESS_NOTIFICATIONS flag, which
+draws a bell on it, so once the DM is read Phoenix gets its own flags. Your phone pings as before."""
+
+import re
+import sys
+
+from wyzcord_api import SUPPRESS_NOTIFICATIONS, Recent, define_settings, id_number, is_mine, send_event
+
+NAME = "OnePingPerDM"
+DESCRIPTION = "Pings once per DM until you read it"
+CATEGORY = "Chat"
+
+SETTINGS = define_settings(
+    NAME,
+    {
+        "channelToAffect": {
+            "type": "select",
+            "label": "Where",
+            "description": "Which DMs ping only once",
+            "default": "both_dms",
+            "options": [("both_dms", "Both"), ("user_dm", "User DMs"), ("group_dm", "Group DMs")],
+        },
+        "allowMentions": {
+            "type": "bool",
+            "label": "Allow mentions",
+            "description": "Pings for every mention of you",
+            "default": False,
+        },
+        "allowEveryone": {
+            "type": "bool",
+            "label": "Allow @everyone",
+            "description": "Pings for every @everyone and @here in groups",
+            "default": False,
+        },
+    },
+)
+
+DM, GROUP_DM = 1, 3
+ACK = re.compile(r"^/channels/([^/]+)/messages/([^/]+)/ack$")
+KEEP = 200  # messages made quiet, per DM
+
+types = {}  # for DMs
+newest = {}  # DM id -> newest message id
+read = {}  # DM id -> last read message id
+unheard = set()  # DMs whose first unread message made no sound: the next one may ping
+quiet = {}  # DM id -> {message id: the update that brings its own flags back}
+
+
+def unread(cid):
+    return id_number(newest.get(cid)) > id_number(read.get(cid))
+
+
+def affected(cid, kind):
+    want = SETTINGS.store.channelToAffect
+    kind = kind or types.get(cid)
+    if kind not in (DM, GROUP_DM):
+        return False
+    return want == "both_dms" or (want == "user_dm") == (kind == DM)
+
+
+def is_read(cid, mid):
+    """Give the quiet messages their flags back."""
+    if id_number(mid) >= id_number(read.get(cid)):
+        read[cid] = str(mid)
+    if unread(cid):
+        return
+    unheard.discard(cid)
+    for update in quiet.pop(cid, {}).values():
+        send_event("MESSAGE_UPDATE", update)
+
+
+def note_dms(channels):
+    for c in channels or []:
+        if isinstance(c, dict) and c.get("id") and c.get("type") in (DM, GROUP_DM):
+            types[c["id"]] = c["type"]
+            if c.get("last_message_id"):
+                newest[c["id"]] = c["last_message_id"]
+                read.setdefault(c["id"], c["last_message_id"])  # no read state: count it read
+
+
+def note_read_states(rs):
+    entries = rs.get("entries") if isinstance(rs, dict) else rs
+    for e in entries or []:
+        if isinstance(e, dict) and e.get("id") in types and e.get("read_state_type", 0) == 0:
+            read[e["id"]] = e.get("last_message_id") or "0"
+
+
+def on_request(req):
+    m = ACK.match(req.wyzcord_path) if req.method == "POST" else None
+    if m:
+        is_read(m.group(1), m.group(2))
+
+
+EVENTS = (
+    "READY",
+    "READY_SUPPLEMENTAL",
+    "CHANNEL_CREATE",
+    "CHANNEL_UPDATE",
+    "MESSAGE_ACK",
+    "MESSAGE_CREATE",
+    "MESSAGE_UPDATE",
+    "MESSAGE_DELETE",
+)
+
+
+def on_dispatch(event, data):
+    if not isinstance(data, dict):
+        return False
+    if event == "READY":
+        note_dms(data.get("private_channels"))
+        note_read_states(data.get("read_state"))
+    elif event == "READY_SUPPLEMENTAL":
+        note_read_states(data.get("read_state"))
+    elif event in ("CHANNEL_CREATE", "CHANNEL_UPDATE"):
+        note_dms([data])
+    elif event == "MESSAGE_ACK" and data.get("channel_id"):
+        is_read(data["channel_id"], data.get("message_id"))
+    elif event == "MESSAGE_CREATE" and data.get("channel_id") and not data.get("guild_id"):
+        return on_message(data)
+    elif event == "MESSAGE_DELETE" or (event == "MESSAGE_UPDATE" and "flags" in data):  # gone, or the newest flags
+        quiet.get(data.get("channel_id"), {}).pop(data.get("id"), None)
+    return False
+
+
+def is_silent(msg):
+    """Sent as @silent, or AutoDndWhilePlaying is keeping a game quiet."""
+    playing = sys.modules.get("wyzcord_plugin_auto_dnd_while_playing")
+    return bool((msg.get("flags") or 0) & SUPPRESS_NOTIFICATIONS or (playing and playing.is_quiet()))
+
+
+def on_message(msg):
+    cid = msg["channel_id"]
+    if msg.get("channel_type") in (DM, GROUP_DM):
+        types.setdefault(cid, msg["channel_type"])
+    if is_mine((msg.get("author") or {}).get("id")):
+        newest[cid] = msg.get("id")
+        is_read(cid, msg.get("id"))  # writing in it reads it
+        return False
+    was_unread = unread(cid)
+    newest[cid] = msg.get("id")
+    if not was_unread or cid in unheard:
+        (unheard.add if is_silent(msg) else unheard.discard)(cid)
+        return False
+    if not affected(cid, msg.get("channel_type")):
+        return False
+    flags = msg.get("flags") or 0
+    if flags & SUPPRESS_NOTIFICATIONS:
+        return False
+    s = SETTINGS.store
+    if s.allowMentions and any(isinstance(u, dict) and is_mine(u.get("id")) for u in msg.get("mentions") or []):
+        return False
+    if s.allowEveryone and msg.get("mention_everyone"):
+        return False
+    waiting = quiet.setdefault(cid, Recent(KEEP))  # else a busy group that you never open fills the memory
+    waiting[msg.get("id")] = {"id": msg.get("id"), "channel_id": cid, "flags": flags}
+    msg["flags"] = flags | SUPPRESS_NOTIFICATIONS
+    return True

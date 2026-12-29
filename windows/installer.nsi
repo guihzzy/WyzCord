@@ -1,0 +1,262 @@
+; SPDX-License-Identifier: GPL-3.0-or-later
+; wyzcord installer for Windows (NSIS). It never modifies Discord's files.
+Unicode true
+Name "wyzcord"
+!ifndef VERSION
+  !define VERSION "0.0.0"
+!endif
+; for Windows on ARM: makensis /DOUTFILE=wyzcord-setup-arm64.exe with the ARM64 proxy in proxy\. Both
+; carry both hook pairs.
+!ifndef OUTFILE
+  !define OUTFILE "wyzcord-setup.exe"
+!endif
+OutFile "${OUTFILE}"
+InstallDir "$LOCALAPPDATA\wyzcord\app"
+InstallDirRegKey HKCU "Software\wyzcord" "InstallDir"
+RequestExecutionLevel user
+SetCompressor /SOLID lzma
+
+!include "MUI2.nsh"
+!include "FileFunc.nsh"
+!include "LogicLib.nsh"
+!include "Sections.nsh"
+!define MUI_ICON "app.ico"
+!define MUI_UNICON "app.ico"
+!insertmacro MUI_PAGE_WELCOME
+!insertmacro MUI_PAGE_COMPONENTS
+!insertmacro MUI_PAGE_DIRECTORY
+!insertmacro MUI_PAGE_INSTFILES
+!define MUI_FINISHPAGE_RUN "$INSTDIR\wyzcord.exe"
+!define MUI_FINISHPAGE_RUN_TEXT "Start Discord with wyzcord"
+!insertmacro MUI_PAGE_FINISH
+!insertmacro MUI_UNPAGE_CONFIRM
+!insertmacro MUI_UNPAGE_INSTFILES
+!insertmacro MUI_LANGUAGE "English"
+
+; Discord keeps wyzcord.dll loaded, maybe with its window closed. Such a file can't be overwritten or
+; deleted, but it can be renamed: the old files move to NAME.$Old.old, and move back if anything
+; can't be replaced. wyzcord.exe deletes what is left of them later (windows/wyzcord.py).
+Var Old
+Var Failed
+
+!macro MoveAway ITEM
+  ${If} $Failed = 0
+  ${AndIf} ${FileExists} "$INSTDIR\${ITEM}"
+    StrCpy $R9 0
+    ${Do}   ; a program that is just closing: at most 5 s
+      ClearErrors
+      Rename "$INSTDIR\${ITEM}" "$INSTDIR\${ITEM}.$Old.old"
+      ${IfNot} ${Errors}
+        ${ExitDo}
+      ${EndIf}
+      IntOp $R9 $R9 + 1
+      ${If} $R9 >= 50
+        StrCpy $Failed 1
+        ${ExitDo}
+      ${EndIf}
+      Sleep 100
+    ${Loop}
+  ${EndIf}
+!macroend
+
+!macro PutBack ITEM
+  ${If} ${FileExists} "$INSTDIR\${ITEM}.$Old.old"
+    Delete "$INSTDIR\${ITEM}"
+    Rename "$INSTDIR\${ITEM}.$Old.old" "$INSTDIR\${ITEM}"
+  ${EndIf}
+!macroend
+
+!macro DropOld ITEM
+  Delete "$INSTDIR\${ITEM}.$Old.old"
+!macroend
+
+!macro EachFile STEP
+  !insertmacro ${STEP} "VERSION"
+  !insertmacro ${STEP} "wyzcord.exe"
+  !insertmacro ${STEP} "wyzcord-inject.exe"
+  !insertmacro ${STEP} "wyzcord.dll"
+  !insertmacro ${STEP} "wyzcord-inject-arm64.exe"
+  !insertmacro ${STEP} "wyzcord-arm64.dll"
+!macroend
+
+; the launcher started us for an update
+Function Relaunch
+  ${GetParameters} $R0
+  ClearErrors
+  ${GetOptions} $R0 "/RELAUNCH" $R1
+  ; The launcher that started us is a PyInstaller program too and has exited. With its settings
+  ; wyzcord.exe looks for its deleted temp folder: "Failed to load Python DLL".
+  ${IfNot} ${Errors}
+    System::Call 'kernel32::SetEnvironmentVariable(t "PYINSTALLER_RESET_ENVIRONMENT", t "1")'
+    Exec '"$INSTDIR\wyzcord.exe"'
+  ${EndIf}
+FunctionEnd
+
+Section "wyzcord" SecMain
+  SectionIn RO
+  SetOutPath "$INSTDIR"
+  SetOverwrite try   ; a file that can't be written sets the error flag
+  install_again:
+  ; the old proxy must let go of its files
+  nsExec::Exec 'taskkill /F /IM wyzcord-proxy.exe'
+  Pop $R9
+  StrCpy $Failed 0
+  StrCpy $Old 0
+  ${Do}   ; a number that no leftover has
+    IntOp $Old $Old + 1
+  ${LoopWhile} ${FileExists} "$INSTDIR\*.$Old.old"
+  !insertmacro EachFile MoveAway
+  !insertmacro MoveAway "proxy"
+  ${If} $Failed = 0
+    ClearErrors
+    File /r "proxy"
+    File "wyzcord.exe"
+    File "wyzcord-inject.exe"
+    File "wyzcord.dll"
+    File "wyzcord-inject-arm64.exe"
+    File "wyzcord-arm64.dll"
+    File "VERSION"
+    ${If} ${Errors}
+      StrCpy $Failed 1
+    ${EndIf}
+  ${EndIf}
+  ${If} $Failed = 1
+    !insertmacro EachFile PutBack
+    ${If} ${FileExists} "$INSTDIR\proxy.$Old.old"
+      RMDir /r "$INSTDIR\proxy"
+      Rename "$INSTDIR\proxy.$Old.old" "$INSTDIR\proxy"
+    ${EndIf}
+    ReadEnvStr $R9 WYZCORD_NO_DIALOG
+    ${If} $R9 == ""   ; also in a silent update
+      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION|MB_TOPMOST "wyzcord couldn't be updated: Windows didn't let it replace its files.$\r$\n$\r$\nQuit Discord (right-click its tray icon, Quit Discord), then click Retry. Cancel keeps the version you have." IDRETRY install_again
+    ${EndIf}
+    Call Relaunch
+    Abort
+  ${EndIf}
+  !insertmacro EachFile DropOld
+  RMDir /r "$INSTDIR\proxy.$Old.old"
+  Delete "$INSTDIR\wyzcord-proxy.exe"   ; the one-file proxy, up to v0.1.5
+  File "app.ico"
+  WriteRegStr HKCU "Software\wyzcord" "InstallDir" "$INSTDIR"
+  CreateShortcut "$SMPROGRAMS\wyzcord.lnk" "$INSTDIR\wyzcord.exe" "" "$INSTDIR\app.ico"
+  CreateShortcut "$DESKTOP\wyzcord.lnk" "$INSTDIR\wyzcord.exe" "" "$INSTDIR\app.ico"
+  WriteUninstaller "$INSTDIR\uninstall.exe"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\wyzcord" "DisplayName" "wyzcord"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\wyzcord" "DisplayIcon" "$INSTDIR\app.ico"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\wyzcord" "UninstallString" "$INSTDIR\uninstall.exe"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\wyzcord" "Publisher" "orqz"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\wyzcord" "DisplayVersion" "${VERSION}"
+  Call Relaunch
+SectionEnd
+
+; Updates run silently and skip this: wyzcord.exe keeps whatever the user chose.
+Section "Open wyzcord when I start Discord" SecLauncher
+  ${IfNot} ${Silent}
+    nsExec::ExecToLog '"$INSTDIR\wyzcord.exe" inject'
+  ${EndIf}
+SectionEnd
+
+; unticked on a reinstall
+Section "-launcher off"
+  ${IfNot} ${Silent}
+  ${AndIfNot} ${SectionIsSelected} ${SecLauncher}
+    nsExec::ExecToLog '"$INSTDIR\wyzcord.exe" uninject'
+  ${EndIf}
+SectionEnd
+
+!insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecMain} "wyzcord itself, with its own Start menu and desktop shortcut."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecLauncher} "Discord's own shortcuts and $\"Open Discord on startup$\" open Discord with wyzcord. Undo any time in wyzcord's settings, with 'wyzcord.exe uninject', or by uninstalling."
+!insertmacro MUI_FUNCTION_DESCRIPTION_END
+
+; under %VARIABLE% if that is set, else in the user's folder (core/paths.py)
+!macro UserFolder OUT VARIABLE DEFAULT
+  ReadEnvStr ${OUT} ${VARIABLE}
+  ${If} ${OUT} == ""
+    StrCpy ${OUT} "$PROFILE\${DEFAULT}"
+  ${EndIf}
+  StrCpy ${OUT} "${OUT}\wyzcord"
+!macroend
+
+; What people made always stays: petpet's GIFs, the plugins they wrote, and launcher-backup, the
+; shortcuts that uninject couldn't put back.
+Section "Uninstall"
+  ; Discord has wyzcord.dll loaded and needs the proxy: wyzcord.exe asks, then closes it.
+  StrCpy $R8 ""
+  ${If} ${Silent}
+    StrCpy $R8 "quiet"
+  ${EndIf}
+  StrCpy $R9 0
+  ExecWait '"$INSTDIR\wyzcord.exe" uninstall $R8' $R9
+  ${If} $R9 = 2
+    Abort "wyzcord is still installed."
+  ${EndIf}
+  ; while wyzcord.exe is still here
+  nsExec::ExecToLog '"$INSTDIR\wyzcord.exe" uninject'
+  Delete "$INSTDIR\VERSION"
+  Delete "$INSTDIR\wyzcord.exe"
+  Delete "$INSTDIR\wyzcord-proxy.exe"
+  RMDir /r "$INSTDIR\proxy"
+  StrCpy $R9 0
+  ${Do}   ; a Discord that is just closing: at most 5 s
+    Delete "$INSTDIR\wyzcord-inject.exe"
+    Delete "$INSTDIR\wyzcord.dll"
+    Delete "$INSTDIR\wyzcord-inject-arm64.exe"
+    Delete "$INSTDIR\wyzcord-arm64.dll"
+    Delete "$INSTDIR\wyzcord*.old"
+    ${IfNot} ${FileExists} "$INSTDIR\wyzcord*.dll"
+    ${AndIfNot} ${FileExists} "$INSTDIR\wyzcord*.old"
+      ${ExitDo}
+    ${EndIf}
+    IntOp $R9 $R9 + 1
+    Sleep 100
+  ${LoopUntil} $R9 >= 50
+  Delete "$INSTDIR\VERSION.*.old"
+  Delete "$INSTDIR\app.ico"
+  Delete "$INSTDIR\uninstall.exe"
+  RMDir "$INSTDIR"
+
+  !insertmacro UserFolder $R1 XDG_CONFIG_HOME ".config"
+  !insertmacro UserFolder $R2 XDG_DATA_HOME ".local\share"
+  !insertmacro UserFolder $R3 XDG_CACHE_HOME ".cache"
+  ; The private key of the proxy's certificate, and the logs. The stopped proxy can hold its files a
+  ; moment longer.
+  StrCpy $R9 0
+  data_clear:
+    RMDir /r "$LOCALAPPDATA\wyzcord\mitmproxy"
+    Delete "$LOCALAPPDATA\wyzcord\*.log"
+    Delete "$LOCALAPPDATA\wyzcord\*.log.1"
+    Delete "$PROFILE\.local\share\wyzcord\*.log"   ; wyzcord.log, wherever XDG_DATA_HOME is
+    Delete "$PROFILE\.local\share\wyzcord\*.log.1"
+    IfFileExists "$LOCALAPPDATA\wyzcord\mitmproxy\*.*" data_wait
+    IfFileExists "$LOCALAPPDATA\wyzcord\*.log" data_wait
+    IfFileExists "$PROFILE\.local\share\wyzcord\*.log" data_wait data_done
+  data_wait:
+    IntOp $R9 $R9 + 1
+    IntCmp $R9 50 data_done
+    Sleep 100
+    Goto data_clear
+  data_done:
+  RMDir /r "$LOCALAPPDATA\wyzcord\update"
+  Delete "$LOCALAPPDATA\wyzcord\launcher-chosen"
+  RMDir /r "$R3"
+  MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "Also delete your wyzcord settings, themes and Quick CSS?$\r$\n$\r$\nChoose No if you may install wyzcord again." /SD IDNO IDNO settings_kept
+    ; their own plugins step aside meanwhile. If they can't (one is open somewhere), all of it stays.
+    Rename "$R1\plugins" "$R1-plugins"
+    ${IfNot} ${FileExists} "$R1\plugins\*.*"
+      RMDir /r "$R1"
+    ${EndIf}
+    ${If} ${FileExists} "$R1-plugins\*.*"
+      CreateDirectory "$R1"
+      Rename "$R1-plugins" "$R1\plugins"
+    ${EndIf}
+    RMDir /r "$R2\badges"
+    Delete "$R2\*.json"
+  settings_kept:
+  RMDir "$LOCALAPPDATA\wyzcord"   ; these only go when empty
+  RMDir "$R2"
+  Delete "$SMPROGRAMS\wyzcord.lnk"
+  Delete "$DESKTOP\wyzcord.lnk"
+  DeleteRegKey HKCU "Software\wyzcord"
+  DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\wyzcord"
+SectionEnd

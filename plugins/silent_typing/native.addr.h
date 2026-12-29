@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SilentTyping: the rows of chat_bar.h
+#include "../../preload/native/chat_bar.h"
+
+static const struct native_build STYP_BUILDS[] = {
+#if NATIVE_LINUX
+    {"2.0.101989",
+     .fn = {
+        [CB_PART]     = {0xc313d9f,  0x40, 0x5b8fb34db73d6f11},
+        [CB_NEW]      = {0x12bf59a1, 0x40, 0x0960ed21ec378efb},
+        [CB_INTO_ANY] = {0x15152ea0, 0x40, 0x1a6e2a67879e991b},
+        [CB_TIP]      = {0x14bc4b00, 0x40, 0x9c379ff2f49afe3e},
+        [CB_FOCUS]    = {0x166f4600, 0x40, 0xf1528e2f06c92ace},
+        [CB_BOUNDS]   = {0x16710966, 0x11, 0xcf78b0b8b3963f8a},   // movups [r12 + 0x2c08], xmm0; mov [r12 + 0x2c18], r10
+        [CB_WAIT]     = {0x189ef94a, 0x40, 0x7f5fe6232d446847},
+     },
+     .start = {
+        [CB_PART]     = START(0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x81, 0xec, 0x38, 0x0c, 0x00, 0x00),   // push rbp, r15, r14, r13, r12, rbx; sub rsp, 0xc38
+        [CB_WAIT]     = START(0x55, 0x41, 0x57, 0x41, 0x56, 0x53, 0x48, 0x83, 0xec, 0x18, 0x48, 0x89, 0xf3, 0x49, 0x89, 0xfe),   // push rbp; push r15; push r14; push rbx; sub rsp, 0x18; mov rbx, rsi; mov r14, rdi
+     }},
+    {"2.0.102170",
+     .fn = {
+        [CB_PART]     = {0xc3140df,  0x40, 0x1e7896632313156c},
+        [CB_NEW]      = {0x12bf5ce1, 0x40, 0x0960ed21ec378efb},
+        [CB_INTO_ANY] = {0x151531e0, 0x40, 0x6e7e214795936ba1},
+        [CB_TIP]      = {0x14bc4e40, 0x40, 0x0a316ed3965e8af6},
+        [CB_FOCUS]    = {0x166f4940, 0x40, 0xf1528e2f06c92ace},
+        [CB_BOUNDS]   = {0x16710ca6, 0x11, 0xcf78b0b8b3963f8a},   // movups [r12 + 0x2c08], xmm0; mov [r12 + 0x2c18], r10
+        [CB_WAIT]     = {0x189efe6a, 0x40, 0x8606e28c191b5e47},
+     },
+     .start = {
+        [CB_PART]     = START(0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x81, 0xec, 0x38, 0x0c, 0x00, 0x00),   // push rbp, r15, r14, r13, r12, rbx; sub rsp, 0xc38
+        [CB_WAIT]     = START(0x55, 0x41, 0x57, 0x41, 0x56, 0x53, 0x48, 0x83, 0xec, 0x18, 0x48, 0x89, 0xf3, 0x49, 0x89, 0xfe),   // push rbp; push r15; push r14; push rbx; sub rsp, 0x18; mov rbx, rsi; mov r14, rdi
+     }},
+    {"2.0.102204",
+     .fn = {
+        [CB_PART]     = {0xc31609f,  0x40, 0xbe4c60b1dbab8bf1},
+        [CB_NEW]      = {0x12bfc021, 0x40, 0x0960ed21ec378efb},
+        [CB_INTO_ANY] = {0x1515c830, 0x40, 0xb04c4cade360f089},
+        [CB_TIP]      = {0x14bce490, 0x40, 0x3ebeea8d2e2a7f07},
+        [CB_FOCUS]    = {0x166fdf80, 0x40, 0xf1528e2f06c92ace},
+        [CB_BOUNDS]   = {0x1671a2e6, 0x11, 0xcf78b0b8b3963f8a},   // movups [r12 + 0x2c08], xmm0; mov [r12 + 0x2c18], r10
+        [CB_WAIT]     = {0x189f94aa, 0x40, 0xad12dfb8e3576917},
+     },
+     .start = {
+        [CB_PART]     = START(0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x81, 0xec, 0x38, 0x0c, 0x00, 0x00),   // push rbp, r15, r14, r13, r12, rbx; sub rsp, 0xc38
+        [CB_WAIT]     = START(0x55, 0x41, 0x57, 0x41, 0x56, 0x53, 0x48, 0x83, 0xec, 0x18, 0x48, 0x89, 0xf3, 0x49, 0x89, 0xfe),   // push rbp; push r15; push r14; push rbx; sub rsp, 0x18; mov rbx, rsi; mov r14, rdi
+     }},
+    {"2.0.102217",
+     .fn = {
+        [CB_PART]     = {0xc4f6a67,  0x40, 0xd7c5439414978fa7},
+        [CB_NEW]      = {0x13703d5b, 0x40, 0x0960ed21ec378efb},
+        [CB_INTO_ANY] = {0x15cc5f10, 0x40, 0xe8bec497c346f801},
+        [CB_TIP]      = {0x1569c9d0, 0x40, 0x986eaaf57d47b160},
+        [CB_FOCUS]    = {0x17339290, 0x40, 0x2d5502008695740c},
+        [CB_BOUNDS]   = {0x17360236, 0xe,  0xf54ffb116c1f65b4},   // movups [r12 + 0x2c08], xmm0; mov [r12 + 0x2c18], r10
+        [CB_WAIT]     = {0x1972996a, 0x40, 0xae69a3eceacda3cf},
+     },
+     .start = {
+        [CB_PART]     = START(0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x81, 0xec, 0x38, 0x0c, 0x00, 0x00),   // push rbp, r15, r14, r13, r12, rbx; sub rsp, 0xc38
+        [CB_WAIT]     = START(0x55, 0x41, 0x57, 0x41, 0x56, 0x53, 0x48, 0x83, 0xec, 0x18, 0x48, 0x89, 0xf3, 0x49, 0x89, 0xfe),   // push rbp; push r15; push r14; push rbx; sub rsp, 0x18; mov rbx, rsi; mov r14, rdi
+     }},
+#elif NATIVE_WINDOWS
+    {"2.0.101989",
+     .fn = {
+        [CB_PART]     = {0x1889820, 0x40, 0xa88c32343bcacf0c},
+        [CB_NEW]      = {0xe08253a, 0x40, 0xd6e689b3d4969a9f},
+        [CB_INTO_ANY] = {0xb060660, 0x40, 0x1478f0b5d45ba9b4},
+        [CB_TIP]      = {0xa5a29a0, 0x40, 0x0b0b9b3a92985010},
+        [CB_FOCUS]    = {0xb974fb0, 0x40, 0xb59a3dcf3d7923a2},
+        [CB_BOUNDS]   = {0xb9901b2, 0xf, 0x80f3ac0d22b99f94},   // movups [r13 + 0x2c08], xmm0; mov [r13 + 0x2c18], rsi
+     },
+     .start = {
+        [CB_PART]     = START(0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0xb8, 0x0c, 0x00, 0x00),   // push rbp, r15, r14, r13, r12, rsi, rdi, rbx; sub rsp, 0xcb8
+     }},
+    {"2.0.102170",
+     .fn = {
+        [CB_PART]     = {0x1889820, 0x40, 0xa88c32343bcacf0c},
+        [CB_NEW]      = {0xe0a325a, 0x40, 0xd6e689b3d4969a9f},
+        [CB_INTO_ANY] = {0xb060660, 0x40, 0xae87d15aa708cec3},
+        [CB_TIP]      = {0xa5a29a0, 0x40, 0x3248f00c1b28a1b7},
+        [CB_FOCUS]    = {0xb974fb0, 0x40, 0xb59a3dcf3d7923a2},
+        [CB_BOUNDS]   = {0xb9901b2, 0xf, 0x80f3ac0d22b99f94},   // movups [r13 + 0x2c08], xmm0; mov [r13 + 0x2c18], rsi
+     },
+     .start = {
+        [CB_PART]     = START(0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0xb8, 0x0c, 0x00, 0x00),   // push rbp, r15, r14, r13, r12, rsi, rdi, rbx; sub rsp, 0xcb8
+     }},
+    {"2.0.102217",
+     .fn = {
+        [CB_PART]     = {0x1a9fcc0, 0x40, 0x86e151fae4ec771b},
+        [CB_NEW]      = {0xa378eb5, 0x40, 0xd6e689b3d4969a9f},
+        [CB_INTO_ANY] = {0xbe604c0, 0x40, 0x5858135dbf4945e1},
+        [CB_TIP]      = {0xb2eb010, 0x40, 0x2280695a7ad5316f},
+        [CB_FOCUS]    = {0xc802840, 0x40, 0xe76a383a089dad5b},
+        [CB_BOUNDS]   = {0xc8128cc, 0xe, 0x1886e33318930f84},   // movups [r13 + 0x2c08], xmm0; mov [r13 + 0x2c18], rsi
+     },
+     .start = {
+        [CB_PART]     = START(0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0x98, 0x0c, 0x00, 0x00),   // push rbp; push r15; push r14; push r13; push r12; push rsi; push rdi; push rbx; sub rsp, 0xc98
+     }},
+#elif NATIVE_MAC
+    {"2.0.101989",
+     .fn = {
+        [CB_PART]     = {0x101260ca8, 0x40, 0xbf82d1c538628859},   // these four: out in x8
+        [CB_NEW]      = {0x10811ddb4, 0x40, 0x12c44c177c913188},
+        [CB_INTO_ANY] = {0x109d5f088, 0x40, 0x91b9e2c36ce6af69},
+        [CB_TIP]      = {0x109730994, 0x40, 0x9b1048dea93d2f58},
+        [CB_FOCUS]    = {0x10aa1305c, 0x40, 0x7d875ab426070033},
+        [CB_BOUNDS]   = {0x10aa1d010, 0xc, 0x28715139d7364f73},   // mov w12, #0x2c08; str q0, [x20, x12]; str x15, [x20, #0x2c18]
+     },
+     .start = {
+        [CB_PART]     = START(A64(0xa9ba6ffc), A64(0xa90167fa), A64(0xa9025ff8), A64(0xa90357f6)),   // stp x28, x27, [sp, #-0x60]!; stp x26, x25 / x24, x23 / x22, x21
+     }},
+    {"2.0.102170",
+     .fn = {
+        [CB_PART]     = {0x101260ca8, 0x40, 0xbf82d1c538628859},   // these four: out in x8
+        [CB_NEW]      = {0x10811ddd8, 0x40, 0x12c44c177c913188},
+        [CB_INTO_ANY] = {0x109d5f088, 0x40, 0x106e019046fa9ba3},
+        [CB_TIP]      = {0x109730994, 0x40, 0x9b1048dea93d2f58},
+        [CB_FOCUS]    = {0x10aa1305c, 0x40, 0x7d875ab426070033},
+        [CB_BOUNDS]   = {0x10aa1d010, 0xc, 0x28715139d7364f73},   // mov w12, #0x2c08; str q0, [x20, x12]; str x15, [x20, #0x2c18]
+     },
+     .start = {
+        [CB_PART]     = START(A64(0xa9ba6ffc), A64(0xa90167fa), A64(0xa9025ff8), A64(0xa90357f6)),   // stp x28, x27, [sp, #-0x60]!; stp x26, x25 / x24, x23 / x22, x21
+     }},
+    {"2.0.102217",
+     .fn = {
+        [CB_PART]     = {0x1010faa50, 0x40, 0xbf82d1c538628859},   // these four: out in x8
+        [CB_NEW]      = {0x1086b8088, 0x40, 0x12c44c177c913188},
+        [CB_INTO_ANY] = {0x10a101894, 0x40, 0xb761931b0ac13805},
+        [CB_TIP]      = {0x109e2b464, 0x40, 0xad8ebdf313178326},
+        [CB_FOCUS]    = {0x10b21f074, 0x40, 0x5955f695077d929f},
+        [CB_BOUNDS]   = {0x10b371ab4, 0xc, 0x9a73cd421994b897},   // mov w12, #0x2c08; str q0, [x20, x12]; str x15, [x20, #0x2c18]
+     },
+     .start = {
+        [CB_PART]     = START(A64(0xa9ba6ffc), A64(0xa90167fa), A64(0xa9025ff8), A64(0xa90357f6)),   // stp x28, x27, [sp, #-0x60]!; stp x26, x25 / x24, x23 / x22, x21
+     }},
+#endif
+    {0},
+};

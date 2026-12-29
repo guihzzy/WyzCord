@@ -1,0 +1,468 @@
+# Builds and publishes a release when a version tag is pushed, or a beta when beta.yml calls it.
+#
+#   wyzcord-installer.exe / -macos.zip / -linux / -linux-arm64   what people download
+#   wyzcord-update-*              what the installer and the updater fetch: the Windows setup (x64 and arm64 proxy, both
+#                                with both hooks), and for Linux and macOS wyzcord with prebuilt libraries. The files with
+#                                a processor in their name (-x86_64, -arm64) also bring a Python and all packages.
+#                                The ones without need a Python on the PC: wyzcord up to v0.2.5 asks for them
+#   wyzcord-setup.exe, wyzcord-linux.tar.gz, wyzcord-macos.zip   the same files under the names that wyzcord up to v0.1.4
+#                                downloads: without them those installs stop updating
+#   SHA256SUMS                   "<sha256>  <file name>" of each; wyzcord refuses a file that differs
+#
+# What a build uses is pinned: actions by commit, the rest by hash in tools/ci/.
+#
+# A tag with a dash is a pre-release and never becomes "latest", the only one most updaters look at:
+#   v0.2.2-beta.1    a beta. The built files get the full number in VERSION (the commit says 0.2.2), or wyzcord would
+#                    update to it again and again. Only the newest one stays, see old-betas
+#   v0.0.0-mac-test  only a build: VERSION isn't checked and nobody is updated to it
+name: Release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      version:
+        description: the beta to publish, like 0.2.3-beta.1
+        type: string
+        required: true
+      notes:
+        description: its release text
+        type: string
+        required: true
+
+# only the release jobs may change anything in the repo
+permissions:
+  contents: read
+
+env:
+  PYTHON: "3.14.11"
+  BETA: ${{ inputs.version }} # empty for a normal release
+  TAG: ${{ inputs.version && format('v{0}', inputs.version) || github.ref_name }}
+
+jobs:
+  linux-arm64:
+    # network hooks only: the native Settings page is x86-64 on Linux
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: |
+          make -C preload
+          file preload/wyzcord_preload.aarch64.so | grep -q 'ARM aarch64'
+          bash tests/preload_smoke.sh preload/wyzcord_preload.aarch64.so
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: preload-arm64
+          path: preload/wyzcord_preload.aarch64.so
+
+  linux:
+    needs: linux-arm64
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Give a beta its number
+        if: inputs.version
+        shell: bash
+        run: echo "$BETA" > VERSION
+      - name: Build the preload library and the Windows hooks (x64 and ARM64)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc gcc-mingw-w64-x86-64
+          make -C preload
+          make -C windows CC=x86_64-w64-mingw32-gcc
+          bin=$(bash tools/ci/llvm-mingw.sh)
+          PATH="$bin:$PATH"
+          make -C windows ARCH=aarch64 CC=aarch64-w64-mingw32-clang
+          file windows/wyzcord-arm64.dll windows/wyzcord-inject-arm64.exe | grep -c ARM64 | grep -qx 2
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: preload-arm64
+          path: preload
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: ${{ env.PYTHON }}
+      - name: Check the tag matches VERSION
+        if: ${{ !inputs.version && startsWith(github.ref, 'refs/tags/') && !startsWith(github.ref_name, 'v0.0.0-') }}
+        run: |
+          test "${GITHUB_REF_NAME#v}" = "$(cat VERSION)" || { echo "tag $GITHUB_REF_NAME but VERSION says $(cat VERSION)"; exit 1; }
+      - name: Package the Linux release
+        run: |
+          # build in dist/: a folder called "wyzcord" would clash with the launcher script
+          staging=dist/wyzcord
+          mkdir -p "$staging"
+          cp -r core plugins preload assets launchers wyzcord install.sh requirements.txt README.md LICENSE VERSION "$staging"/
+          rm -f "$staging"/preload/*.o "$staging"/plugins/*/test*.py
+          # both libraries, newer than their sources so install.sh's make keeps them
+          ls -l "$staging"/preload/wyzcord_preload.so "$staging"/preload/wyzcord_preload.aarch64.so
+          touch "$staging"/preload/*.so
+          tar czf wyzcord-linux.tar.gz -C dist wyzcord
+      - name: The same with a Python in it
+        run: |
+          for cpu in x86_64 arm64; do
+            mkdir "dist/$cpu"
+            cp -a dist/wyzcord "dist/$cpu/wyzcord"
+            python tools/ci/bundle_python.py "linux-$cpu" "dist/$cpu/wyzcord"
+            tar czf "wyzcord-update-linux-$cpu.tar.gz" -C "dist/$cpu" wyzcord
+          done
+          bash tools/ci/old_linux.sh dist/x86_64/wyzcord dist/arm64/wyzcord
+          ls -l wyzcord-*.tar.gz
+      - name: Install it where there is nothing else
+        run: bash tests/own_python.sh dist/x86_64/wyzcord
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: hooks
+          path: |
+            windows/wyzcord.dll
+            windows/wyzcord-inject.exe
+            windows/wyzcord-arm64.dll
+            windows/wyzcord-inject-arm64.exe
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: linux
+          path: |
+            wyzcord-linux.tar.gz
+            wyzcord-update-linux-*.tar.gz
+
+  windows-arm64:
+    # PyInstaller needs an ARM64 Python for ARM64 programs
+    needs: linux
+    runs-on: windows-11-arm
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Give a beta its number
+        if: inputs.version
+        shell: bash
+        run: echo "$BETA" > VERSION
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: ${{ env.PYTHON }}
+          architecture: arm64
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: hooks
+          path: windows
+      - name: Install build tools
+        run: powershell -ExecutionPolicy Bypass -File windows\arm64-deps.ps1
+      - name: Bundle the proxy and the launcher
+        run: powershell -ExecutionPolicy Bypass -File windows\build.ps1
+      - name: Check they are ARM64
+        shell: bash
+        run: |
+          python - <<'PY'
+          import struct
+          for f in ("dist/proxy/wyzcord-proxy.exe", "dist/wyzcord.exe"):
+              b = open(f, "rb").read(4096)
+              pe = struct.unpack_from("<I", b, 0x3c)[0]
+              m = struct.unpack_from("<H", b, pe + 4)[0]
+              print(f, hex(m))
+              assert m == 0xAA64, f + " is not ARM64"
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-arm64-dist
+          path: |
+            dist/proxy
+            dist/wyzcord.exe
+
+  windows:
+    needs: [linux, windows-arm64]
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Give a beta its number
+        if: inputs.version
+        shell: bash
+        run: echo "$BETA" > VERSION
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: ${{ env.PYTHON }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: hooks
+          path: windows
+      - name: Install build tools
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r tools/ci/windows-x64.txt
+      - name: Bundle the proxy and the launcher
+        run: powershell -ExecutionPolicy Bypass -File windows\build.ps1
+      - name: Build the installer
+        run: |
+          copy windows\wyzcord.dll dist\
+          copy windows\wyzcord-inject.exe dist\
+          tools\ci\nsis.ps1
+          cd dist
+          copy ..\windows\installer.nsi .
+          copy ..\windows\wyzcord.dll .
+          copy ..\windows\wyzcord-inject.exe .
+          copy ..\windows\wyzcord-arm64.dll .
+          copy ..\windows\wyzcord-inject-arm64.exe .
+          copy ..\windows\app.ico app.ico
+          copy ..\VERSION VERSION
+          $version = (Get-Content ..\VERSION).Trim()
+          & "C:\Program Files (x86)\NSIS\makensis.exe" "/DVERSION=$version" installer.nsi
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          copy wyzcord-setup.exe ..\
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: windows-arm64-dist
+          path: dist-arm64
+      - name: Build the Windows on ARM64 installer
+        run: |
+          # the same files, with the ARM64 proxy and launcher
+          New-Item -ItemType Directory dist-arm64-setup | Out-Null
+          Copy-Item -Recurse dist-arm64\proxy dist-arm64-setup\proxy
+          cd dist-arm64-setup
+          copy ..\dist-arm64\wyzcord.exe .
+          foreach ($f in "installer.nsi", "wyzcord.dll", "wyzcord-inject.exe", "wyzcord-arm64.dll", "wyzcord-inject-arm64.exe", "app.ico", "VERSION") { copy ..\dist\$f . }
+          $version = (Get-Content VERSION).Trim()
+          & "C:\Program Files (x86)\NSIS\makensis.exe" "/DVERSION=$version" "/DOUTFILE=wyzcord-setup-arm64.exe" installer.nsi
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          copy wyzcord-setup-arm64.exe ..\
+      - name: Install and uninstall it
+        run: powershell -ExecutionPolicy Bypass -File tests\windows\setup.ps1 wyzcord-setup.exe
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows
+          path: |
+            wyzcord-setup.exe
+            wyzcord-setup-arm64.exe
+
+  macos:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Give a beta its number
+        if: inputs.version
+        shell: bash
+        run: echo "$BETA" > VERSION
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: ${{ env.PYTHON }}
+      - name: Build the hook library (universal)
+        run: |
+          make -C macos
+          lipo -info macos/wyzcord_mac.dylib
+      # before the checks: they install packages without comparing hashes
+      - name: Package the macOS release
+        run: |
+          staging=dist/wyzcord
+          mkdir -p "$staging"
+          cp -R core plugins assets launchers macos wyzcord install.sh requirements.txt README.md LICENSE VERSION "$staging"/
+          # the hook library is prebuilt: without its sources nothing tries to rebuild it
+          rm -f "$staging"/plugins/*/native.* "$staging"/plugins/*/test*.py
+          find "$staging" -name __pycache__ -prune -exec rm -rf {} +
+          ditto -c -k --keepParent "$staging" wyzcord-macos.zip
+          for cpu in arm64 x86_64; do
+            mkdir "dist/$cpu"
+            cp -Rp "$staging" "dist/$cpu/wyzcord"
+            python tools/ci/bundle_python.py "macos-$cpu" "dist/$cpu/wyzcord"
+            ditto -c -k --keepParent "dist/$cpu/wyzcord" "wyzcord-update-macos-$cpu.zip"
+          done
+          ls -l wyzcord-*.zip
+      - name: Package the installer app
+        run: |
+          python -m pip install --require-hashes -r tools/ci/installer.txt --build-constraint tools/ci/build-tools.txt
+          pyinstaller --paths core --windowed --name "wyzcord installer" --add-data assets/icon-256.png:assets --add-data assets/logo.svg:assets --add-data installer/ui.html:installer --add-data VERSION:. installer/wyzcord_installer.py
+          ditto -c -k --keepParent "dist/wyzcord installer.app" wyzcord-installer-macos.zip
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: macos
+          path: |
+            wyzcord-macos.zip
+            wyzcord-update-macos-arm64.zip
+            wyzcord-update-macos-x86_64.zip
+            wyzcord-installer-macos.zip
+          if-no-files-found: error
+      - name: The Python in it works, signed as it is, and brings all wyzcord needs
+        run: |
+          mkdir try && ditto -x -k "wyzcord-update-macos-$(uname -m).zip" try
+          cd try/wyzcord
+          PATH=/usr/bin:/bin:/usr/sbin:/sbin bash install.sh --prepare "$HOME/nothing-there"
+          test ! -e .venv && codesign --verify python/bin/python3.14
+          python/bin/mitmdump --version
+          python/bin/python -s -c 'import ssl; assert ssl.create_default_context(cafile="/etc/ssl/cert.pem").get_ca_certs()'
+      - name: Install the way a user would
+        run: bash install.sh
+      - name: Smoke test (hooks, proxy certificate, keychain)
+        run: bash tests/macos/smoke.sh
+
+  installer:
+    # the installer app, one file with Python and Tk bundled (the macos job builds its own)
+    strategy:
+      matrix:
+        # the x64 installer also runs on Windows on ARM and fetches the ARM64 setup there
+        os: [ubuntu-26.04, ubuntu-24.04-arm, windows-2025]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Give a beta its number
+        if: inputs.version
+        shell: bash
+        run: echo "$BETA" > VERSION
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: ${{ env.PYTHON }}
+      - name: A Python for every Linux
+        # setup-python's needs a Linux as new as this one, and so would the installer
+        if: runner.os == 'Linux'
+        run: |
+          python tools/ci/bundle_python.py --plain "linux-${{ runner.arch == 'ARM64' && 'arm64' || 'x86_64' }}" "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/python/bin" >> "$GITHUB_PATH"
+      - name: Tests and smoke test
+        shell: bash
+        run: |
+          python -c "import tkinter; print('Tk', tkinter.TkVersion)"
+          python installer/wyzcord_installer.py status
+          if [ "$RUNNER_OS" = Linux ]; then python tests/test_installer.py; python tests/test_launcher.py; fi
+      - name: PyInstaller, and the installer's window on Windows
+        run: python -m pip install --require-hashes -r tools/ci/installer.txt --build-constraint tools/ci/build-tools.txt
+      - name: Build (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          name=wyzcord-installer-linux
+          if [ "$(uname -m)" = aarch64 ]; then name=wyzcord-installer-linux-arm64; fi
+          pyi-makespec --paths core --onefile --name $name --add-data assets/icon-256.png:assets --add-data VERSION:. --add-data LICENSE:licences --add-data tools/ci/python-standalone-licences.txt:licences --add-data "$RUNNER_TEMP/python/lib/python3.14/LICENSE.txt:licences/python" installer/wyzcord_installer.py
+          # ARM Python needs this one. Every Linux has it, and this new one's would stop older ones
+          sed -i 's/^pyz = /a.binaries = [b for b in a.binaries if b[0] != "libgcc_s.so.1"]\n&/' $name.spec
+          pyinstaller $name.spec
+          ./dist/$name status
+          # file managers don't start a "pie executable" on a double click
+          file dist/$name | grep " LSB executable"
+          # nothing of this new Linux may be in it, or older ones can't open it
+          if grep -E "'(/usr)?/lib" "build/$name/PKG-00.toc"; then exit 1; fi
+          mv dist/$name .
+          # a browser drops the permission to run, a .tar.gz keeps it
+          install -m 755 $name "dist/Install wyzcord"
+          tar -C dist --owner=0 --group=0 -czf $name.tar.gz "Install wyzcord"
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          python tools/ci/licences.py licences
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          pyinstaller --paths core --onefile --windowed --name wyzcord-installer --icon windows/app.ico --add-data "licences;licences" --add-data "assets/icon-256.png;assets" --add-data "assets/logo.svg;assets" --add-data "installer/ui.html;installer" --add-data "VERSION;." installer/wyzcord_installer.py
+          move dist\wyzcord-installer.exe .
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: installer-${{ runner.os }}-${{ runner.arch }}
+          path: |
+            wyzcord-installer-linux
+            wyzcord-installer-linux.tar.gz
+            wyzcord-installer-linux-arm64
+            wyzcord-installer-linux-arm64.tar.gz
+            wyzcord-installer.exe
+          if-no-files-found: error
+
+  release:
+    # Macs are often queued for hours: release-macos adds their files when they're ready
+    needs: [linux, windows, installer]
+    # only a version tag publishes; a manual run just builds the files (test builds)
+    if: inputs.version || startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Only a beta comes from beta.yml
+        if: inputs.version
+        run: '[[ $BETA =~ ^[0-9]+(\.[0-9]+)+-beta\.[0-9]+$ ]]'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with: { name: linux, path: out }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with: { name: windows, path: out }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with: { pattern: installer-*, path: out, merge-multiple: true }
+      - name: Name the files wyzcord's installer and updater download
+        run: |
+          cd out
+          cp wyzcord-setup.exe wyzcord-update-windows.exe
+          mv wyzcord-setup-arm64.exe wyzcord-update-windows-arm64.exe
+          cp wyzcord-linux.tar.gz wyzcord-update-linux.tar.gz
+      - name: List their SHA-256
+        run: |
+          cd out
+          files="wyzcord-installer.exe wyzcord-installer-linux wyzcord-installer-linux-arm64
+                 wyzcord-installer-linux.tar.gz wyzcord-installer-linux-arm64.tar.gz
+                 wyzcord-update-windows.exe wyzcord-update-windows-arm64.exe wyzcord-update-linux.tar.gz
+                 wyzcord-update-linux-x86_64.tar.gz wyzcord-update-linux-arm64.tar.gz
+                 wyzcord-setup.exe wyzcord-linux.tar.gz"
+          # stops the release if a file is missing: wyzcord refuses a release with no list, or a file not on it
+          sha256sum $files > SHA256SUMS
+          test "$(wc -l < SHA256SUMS)" = "$(ls wyzcord-* | wc -l)" || { echo "a file isn't on the list"; ls; exit 1; }
+      - name: Notes for a beta or a test build
+        if: contains(env.TAG, '-')
+        env:
+          NOTES: ${{ inputs.notes || 'This is a test build. If you just want wyzcord, use the [latest release](https://github.com/guihzzy/WyzCord/releases/latest).' }}
+        run: printf '%s\n' "$NOTES" > notes.md
+      - name: Publish the release
+        id: publish
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        with:
+          tag_name: ${{ env.TAG }}
+          # a beta's tag is made here, and it's a draft until all its files are there
+          target_commitish: ${{ inputs.version && github.sha || '' }}
+          draft: ${{ inputs.version && 'true' || '' }}
+          files: |
+            out/wyzcord-installer.exe
+            out/wyzcord-installer-linux
+            out/wyzcord-installer-linux-arm64
+            out/wyzcord-installer-linux.tar.gz
+            out/wyzcord-installer-linux-arm64.tar.gz
+            out/wyzcord-update-windows.exe
+            out/wyzcord-update-windows-arm64.exe
+            out/wyzcord-update-linux.tar.gz
+            out/wyzcord-update-linux-x86_64.tar.gz
+            out/wyzcord-update-linux-arm64.tar.gz
+            out/wyzcord-setup.exe
+            out/wyzcord-linux.tar.gz
+            out/SHA256SUMS
+          body_path: ${{ contains(env.TAG, '-') && 'notes.md' || '' }}
+          # what's new is written by hand on top of this
+          body: |
+            **Download:** `wyzcord-installer.exe` for Windows, `wyzcord-installer-macos.zip` for Mac, `wyzcord-installer-linux.tar.gz` for Linux
+          prerelease: ${{ contains(env.TAG, '-') }}
+          make_latest: ${{ !contains(env.TAG, '-') }}
+          fail_on_unmatched_files: true
+      - name: Show the beta to everyone
+        if: inputs.version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ID: ${{ steps.publish.outputs.id }}
+        run: gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$ID" -F draft=false -F prerelease=true -f make_latest=false --silent
+
+  old-betas:
+    # an updater that is downloading one of them looks for the new one (core/updater.py)
+    needs: release
+    if: inputs.version
+    permissions:
+      contents: write
+    runs-on: ubuntu-26.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: python3 tools/ci/beta.py clean-up "$TAG"
+
+  release-macos:
+    needs: [release, macos]
+    permissions:
+      contents: write
+    runs-on: ubuntu-26.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with: { name: macos, path: out }
+      - name: Add the Mac files to the release and to its list
+        run: |
+          cd out
+          gh release download "$TAG" --pattern SHA256SUMS
+          cp wyzcord-macos.zip wyzcord-update-macos.zip
+          files="wyzcord-installer-macos.zip wyzcord-update-macos.zip wyzcord-macos.zip
+                 wyzcord-update-macos-arm64.zip wyzcord-update-macos-x86_64.zip"
+          sha256sum $files >> SHA256SUMS
+          # the files first: a listed file must be there
+          gh release upload "$TAG" $files
+          gh release upload "$TAG" SHA256SUMS --clobber

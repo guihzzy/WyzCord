@@ -1,0 +1,327 @@
+# Native plugins
+
+A native plugin changes Phoenix itself: it draws something, or rewrites a few bytes of code. Use one only when the
+data can't do it ([writing-plugins.md](writing-plugins.md)). A good one to read first is `plugins/dont_round_my_timestamps/`.
+
+| File | What |
+|---|---|
+| `plugins/<plugin>/native.c` | the code, the same for every OS (`#if NATIVE_MAC` where Rust's calls differ) |
+| `plugins/<plugin>/native.addr.h` | where its functions are, per OS and Phoenix build |
+| `plugins/<plugin>/plugin.py` | its switch, with `NATIVE = True` and `RESTART_NEEDED` |
+| `preload/native/plugins.list` | one `#include` line, kept sorted |
+
+A port's folder is Vencord's plugin name in snake_case.
+
+## 1. Find the functions
+
+| OS | Binary | Addresses | Tool |
+|---|---|---|---|
+| Linux | `~/.config/discord/phoenix-<version>/bin/discord-phoenix` | vaddr | `tools/re/phx.py` |
+| Windows | `%LOCALAPPDATA%\Discord\phoenix-<version>\Discord.exe` | RVA | any PE disassembler, then `tools/re/native_fn.py` |
+| macOS arm64 | `Discord`, inside the app | vaddr | `tools/re/macho.py` |
+
+The tools need capstone and numpy, which aren't in `requirements.txt`. Run them with `python -I` and `PHX=<binary>`. What helps
+most: a string only that function uses (`phx.py str "text"`), its source file and line in a Rust panic, its callers and callees,
+and the same function on another OS. [Sunbird](https://github.com/sunbird-tools/sunbird) and
+[phoecord](https://github.com/Nanda070/phoecord) have found many of the same functions. Find the address again yourself. If a
+part of your code is based on theirs, its licence must fit GPL-3.0-or-later, and the top of the file names the project, its
+author and its licence ([originality.md](originality.md)).
+
+## 2. Write the table
+
+`tools/re/native_fn.py` prints the rows:
+
+```
+python -I tools/re/native_fn.py BINARY fn ADDR [LEN]   # {addr, len, fnv}, and START(...) to hook it
+python -I tools/re/native_fn.py BINARY whole ADDR      # the same over the whole function
+python -I tools/re/native_fn.py BINARY bytes ADDR N    # FROM(...) for a patch
+python -I tools/re/native_fn.py BINARY dis ADDR [N]
+```
+
+```c
+enum { XX_RENDER, XX_NODE_ADD, XX_NFN };   // functions every OS has
+enum { XX_NDATA };                         // data every OS has: none
+
+static const struct native_build XX_BUILDS[] = {
+#if NATIVE_LINUX
+    {"2.0.101989",
+     .fn = {
+        [XX_RENDER]   = {0x10bd4cf6, 0x40, 0x98808ba711d24532},
+        [XX_NODE_ADD] = {0x10946cc5, 0x40, 0x6580787bf9793818},
+     },
+     .start = {[XX_RENDER] = START(0x55, 0x41, 0x57, ...)},
+     .patch = {{0x1aa92aec, FROM(0xff, 0x15, ...), TO(0xff, 0x15, ...)}}},
+#endif
+    {0},
+};
+```
+
+- `fnv` is FNV-1a over `len` bytes. `0x40` is enough for a function you call or hook. If you patch inside it, take the
+  whole function, so any change turns the plugin off.
+- `START` is what `native_hook()` moves to a trampoline. On x86-64 at least 14 bytes of whole instructions, without
+  jumps, calls or `rip`-relative ones (`hook_call()` handles an early call). On arm64 exactly four instructions, without
+  branches, `adr` or literal loads.
+- A patch has the same length on both sides. `rel32` = target − (instruction address + instruction length).
+- A function that one OS doesn't need gets `[XX_WAIT] = NOT_HERE` there. A row that is just missing keeps the plugin off,
+  and `tests/test_native_misfit.py` finds it on any OS.
+- Entries after `NFN` and `NDATA` are optional: before you use one, look at `b->fn[i].addr`. An OS without a section logs
+  that it isn't ported and stays off.
+- Say in a comment how you found each one: the next build is quick to port then.
+
+A plugin starts only when all its rows match, and before any hook of any plugin goes in.
+
+## 3. Write the code
+
+```c
+// MyPlugin: what it does.
+#include "native.addr.h"
+
+typedef void *(*render_fn)(void *page, void **cx);
+static render_fn orig_render;
+static const struct native_build *xx_b;
+
+static void *render_hook(void *page, void **cx) {
+    void *node = orig_render(page, cx);
+    if (!native_on("MyPlugin")) return node;      // checked each time, so the switch is live
+    return ((add_fn)NATIVE_AT(xx_b, XX_NODE_ADD))(node, ...);
+}
+
+static void xx_install(const struct native_build *b) {
+    xx_b = b;
+    orig_render = native_hook(b, XX_RENDER, (void *)render_hook);
+    LOG("MyPlugin: %s\n", orig_render ? "hooked" : "couldn't hook");
+}
+
+NATIVE_PLUGIN(my_plugin, "MyPlugin", XX_BUILDS, XX_NFN, XX_NDATA, xx_install);
+#undef NATIVE_PLUGINS
+#define NATIVE_PLUGINS (&my_plugin)
+```
+
+`NATIVE_PATCH_PLUGIN(my_plugin, "MyPlugin", XX_BUILDS, XX_NFN, XX_NDATA, "folders stay closed")` is enough for one that
+only has patches. Those are written at start, so set `RESTART_NEEDED = True`.
+
+A part that only a setting needs, one that is off at first and read at start, gets its own table and
+`NATIVE_PLUGIN_IF(my_part, "MyPlugin", "mySetting", ...)`: while the setting is off nothing of it is checked or hooked.
+
+`preload/native/plugins.h` says what a plugin can use. The main ones:
+
+| | |
+|---|---|
+| `native_on("Name")` | the switch. Cheap enough for every frame, on any thread |
+| `native_setting`, `native_setting_on`, `native_setting_int` | a setting, as text, switch or number |
+| `NATIVE_AT(b, i)`, `NATIVE_DATA(b, i)` | a function to call, a constant's address |
+| `native_hook`, `native_patch_all`, `native_poke` | hook a function, write the patches, write bytes |
+| `CALL_OUT(fn, out, ...)` | call an arm64 function that returns a big value (its address goes in `x8`), with 7 arguments at most: more don't compile |
+| `keep(s)` | a lasting copy of a text Phoenix may go on pointing at. Never freed: not for texts that never repeat |
+| `THREAD_VAR(type, name)` | a variable per thread. `__thread` doesn't work: `wyzcord.dll` has no C runtime |
+| `lock(&busy)`, `unlock(&busy)` | a small lock. Never call Phoenix while you hold it |
+| `nf_enter`, `nf_get`, `nf_leave` | read a data file from any thread |
+
+- All plugins are one translation unit, so give your statics a short prefix.
+- Rust frees what it owns: allocate that with `RUST_ALLOC`.
+- A Rust function that returns two words does so in `rax:rdx`. On Windows, call it with `wyzcord_call2`.
+- Hooking an arm64 function that returns through `x8` takes a stub in assembly: copy an existing one.
+  `tests/test_mac_stub_unwind.py` checks it.
+- Data from the proxy goes through a file in `~/.config/wyzcord/` that `plugin.py` writes and `native.c` re-reads.
+
+## 4. Test it
+
+1. `python -I -X utf8 tests/check_native.py <binary>` for each OS you have: every row fits.
+2. `python tests/test_native_plugins.py`: the structure.
+3. `make -C preload` and `make -C windows`, without new warnings. The macOS library needs a Mac; CI builds it.
+4. The [other tests](../CONTRIBUTING.md#tests), then a look at it in a signed-in Discord.
+
+`tools/phoenix-test/run.sh` starts a second, hidden Phoenix on copies of your data, and `click.sh` clicks in it and takes
+a screenshot.
+
+## Shared headers
+
+For things more than one plugin does. Each header is included by the plugins that use it, puts its hooks in once and calls
+every plugin's callback; check your own `native_on()` there. Its first comment explains how it works. Copy the rows it
+needs from the example's `native.addr.h`. `profile.h` and `dialog.h` have a table of their own (`profile.addr.h`,
+`dialog.addr.h`): the plugin's `native.addr.h` only includes it.
+
+| Header | For | Example |
+|---|---|---|
+| `chat_rows.h` | colours, short texts and icons in a message's header, or in the preview above a reply | IrcColors, ReplyTimestamp |
+| `mentions.h` | the look of @mentions | RoleColorEverywhere |
+| `message_text.h` | what is drawn for a message's text, which itself stays as it is | FakeNitro, MentionAvatars |
+| `run_colour.h` | the colour of a piece of a message's text, at every draw | MessageLogger, RoleColorEverywhere |
+| `redraw.h` | drawing a view again, and a timer on the UI thread | InAppNotices |
+| `overlay.h` | drawing over the whole window | Oneko |
+| `panel.h` | rows above your account in the bottom left, and a button beside the microphone | CallTimer, GameActivityToggle |
+| `chat_bar.h` | icons in the chat bar, left of the gift | SilentTyping |
+| `composer.h` | typing into the message box (sends nothing) | GifPaste |
+| `draft.h` | reading what is typed in it | PreviewMessage |
+| `sound.h` | recording and playing, 20 ms at a time, with what each system comes with | VoiceMessages |
+| `chat_pane.h` | starting a reply or an edit, mouse and key events in the chat | MessageClickActions, QuickReply |
+| `profile.h` | sections in a person's profile | ShowConnections, MutualGroupDMs |
+| `dialog.h` | a dialog in the middle of the window. `dl_show()` puts a box you draw yourself there; call `dl_own_window()` when it opens and closes | ServerInfo, VoiceMessages |
+| `person_card.h` | opening someone's small profile at a point. AccountPanelServerProfile has its addresses | WhoReacted |
+| `node_host.h` | Phoenix's nodes, with buttons, where it builds elements | `dialog.h` and `profile.h` |
+| `regions.h` | which part of the window a view is: the channel list, the chat, the member list and so on | PinDMs, QuickCSS |
+| `text_colour.h` | the colour of a text | PinDMs |
+| `boxes.h` | building rows of boxes, texts and icons in Discord's colours | MemberCount |
+| `links.h` | links on their way to the browser, to change or take them | DirectFileDownload, OpenInApp |
+| `mouse.h` | boxes in the user panel, clicks and drags in them | SpotifyControls |
+| `member_list.h` | a line above the member list, and marks after the names in it | MemberCount, ShowHiddenThings, UserVoiceShow |
+| `rail.h` | a line under Home in the server list | ServerListIndicators |
+| `menu_entries.h` | right-click menus | from Python: `wyzcord_api.message_menu()` and the like |
+| `viewer.h` | opening a picture in Discord's own viewer | from Python: `user_menu(picture=...)`, `viewer_picture()` |
+
+### Chat rows
+
+Phoenix builds a message once and paints a cached copy after that, so what you add must be known before it's first built.
+The Python half writes it while the message passes the proxy:
+
+```python
+import chat_rows
+
+FILE = chat_rows.ChatFile("my-plugin")     # native-my-plugin.txt
+
+def on_response(req, data):                # a channel's history
+    for m in chat_rows.MODEL.on_response(req, data):
+        FILE.set(m.id, "text for this message")
+    FILE.option("color", "949ba4")
+    FILE.write()
+```
+
+`on_dispatch` does the same with `MODEL.on_dispatch(event, data)`. A changed line is added at the end of the file and the last
+line of an id wins. In C, `cr_table()` opens the file and `cr_get(t, message_id)` reads it. `cr_hook_names` colours the author,
+`cr_hook_labels` adds a text after the name, `cr_hook_icons` goes before the labels and `cr_hook_replies` adds to a reply's
+preview. `cr_icon(path, colour)` is one of Phoenix's icons.
+
+### Mentions
+
+`mn_hook_style(b, I_WALK, I_RUN, fn)` lets you change a mention's style, and `mn_member_colour(user)` is the person's colour
+in that server. `mn_hook_before` puts something in front of a mention, `mn_role_cb` after a role's. Phoenix draws inline
+pictures only in messages, pins, search results and the inbox. Elsewhere a box shows instead.
+
+### Redraw
+
+Phoenix draws a view again only when that view says it changed. Call `rd_view(slot, cx)` in its render hook and
+`rd_redraw(slot)` when something is new. `rd_on_tick(fn)` runs `fn` about twice a second, `rd_after(ms, fn)` once. All of
+it is for the UI thread. Notify the view that draws the thing, not one around it. Slots in use: 0 `panel.h`, 1
+InAppNotices, 2 Oneko, 3 PinDMs, 4 and 5 the settings, 6 `member_list.h`, 7 `rail.h`, 8 to 10 `profile.h`, 11 `dialog.h`,
+12 MemberCount.
+
+### User panel rows
+
+`panel_add(b, "MyPlugin", fill, click)`. `fill` says what the row shows now: a text, a colour and up to six buttons with a
+Phoenix icon each. It's called on each tick, so only read what's ready. `click` can hand the click to Python with
+`panel_request("MyPlugin", "next")`, which calls the plugin's `on_command("next")`; do slow work there in a thread.
+
+`panel_beside(b, PAIR, TIP, "MyPlugin", fill, click)` puts one button left of the microphone. There is room for one. When the
+channel list is narrow it moves to a row above your account. The plugin's table needs `GAT_BOUNDS` for that.
+
+### Boxes
+
+Call `bx_use()` first. `bx_row(box, gap)` and `bx_column(box, gap)` start a `bx_box` and return its style, `bx_new(box)` a plain
+one. Change the style with `bx_len`, `bx_side`, `bx_fill` and `bx_border`: lengths are pixels at 100 % and grow with the zoom.
+Put things in with `bx_text`, `bx_icon` and `bx_add`, then hand the box to Phoenix with `bx_done(box, any)`, once.
+`bx_colour(cx, "text-muted", otherwise)` is a colour of the current theme. `bx_click(box, "id", fn)` calls `fn()` on a click.
+
+### Pictures
+
+`pic_node(url, side, round)` in `pictures.h` makes a node with a picture, `pic_faces(urls, max, side)` a row of round ones.
+Call `pic_can()` first.
+
+### Mouse
+
+Call `ms_use()` first. `ms_node(node, draw, which)` makes a new node show the box that `draw(box, which)` builds. Phoenix calls
+it after your function returned, so copy what it needs. `ms_listen(box, hear, which)` tells `hear` when the left button goes down
+on the box, and about each move and release in the window. `over` says if the pointer is on it, `along` how far across.
+`ms_listen_both` also tells it about the right button, as `MS_RIGHT`.
+
+### Member list
+
+`ml_on_top(b, I_ROUTE, I_TOP, fn)`: `fn(any, place, cx)` makes a line above the member list. It runs each time the list is
+drawn, so only read what's ready. `ml_redraw()` draws the list again.
+
+`ml_after_names(b, order, value, draw)`: a mark after each name. `value(server, user)` returns a number for what it says now,
+0 for no mark; it's asked for every drawn row twice a second. `draw(value, cx)` makes the mark with `ml_icon()`. The plugin's
+table starts with the `MLR_` rows.
+
+### Server list
+
+`rail_add(b, order, measure, build)` puts a line under the Home button. `measure(&stamp)` returns its height in px at 100 %
+(0: not now) and sets `stamp` to a number that changes with what it shows. `build(any, cx)` makes the line, at exactly that
+height. It's 72 px wide.
+
+### Chat bar
+
+`cb_add(b, "MyPlugin", fill, click, CB_WAIT)` puts an icon in the chat bar (`-1` instead of `CB_WAIT` if the plugin has
+no tick). `fill` says how it looks: an icon, a tooltip, and `on` for the white look. In a small window the icons go one by one,
+except those with `narrow`. Your table needs `CB_BOUNDS` for that. `click` gets the app and the handle of the chat, for
+`composer_type()` (`composer.h`). While `fill` runs, `draft_text()` (`draft.h`) is what is typed. `cb_redraw()` draws the bar
+again. For a button that is one of the plugin's switches use `struct cb_switch`: its click calls the plugin's
+`on_command("on")` or `("off")`.
+
+### Profile sections
+
+`pf_add(b, "MyPlugin", "native-profile-mine.txt", PF_SMALL, 2)` shows what is in that file: `PF_SMALL` in the small profile
+and the one beside a DM, `PF_FULL` in the full one, both with `|`. The last number is the order from top to bottom. The
+Python half writes the file when Discord answers with the profile, so it costs no request:
+
+```python
+import profile_lines
+
+sections = profile_lines.Sections("mine")
+
+def on_response(req, data):
+    opened = profile_lines.opened(req, data)      # (person, server or None), or None
+    if opened:
+        items = [profile_lines.item("steam", picture="platforms/...", command="open steam")]
+        sections.set(opened[0], None, profile_lines.BUTTONS, "Accounts", items, first=9)
+    return False
+```
+
+The command `channel <id>` opens that channel, without the Python half.
+
+`BUTTONS`, `LABELS` and `ROWS` are the looks. A click on an item with a `command` calls the plugin's `on_command`, but not in the
+full profile.
+
+### Dialogs
+
+`dl_add(b, "MyPlugin")` in C, and `dialogs.show(NAME, title, fields=..., buttons=...)` in Python. It returns False when no
+Phoenix can draw it: then answer with a notice. One is open at a time.
+
+`rows=[(picture, name, second text, text, command, label)]` makes it a list with up to 25 rows; leave `command` and `label` out
+for a row without a button. Two dialogs with the same `place` stay where the list is scrolled to. `once=True` makes it a
+question: any button closes it.
+
+## A new Phoenix build
+
+wyzcord finds most places in a new build by itself (`preload/core/find.c`): it looks in Phoenix's memory for functions with the same
+code as in the newest build it knows. What it doesn't find keeps only the plugins that need it off. If too much is
+missing, it looks for the places of Discord Canary (below). The tables are still worth doing: they bring back what the search leaves
+off, and a person looks at it.
+
+1. Get the new build for each system. Discord keeps old ones too:
+   `https://stable.dl2.discordapp.net/distro/phoenix/stable/linux/x64/<version>/full.distro`, a brotli-compressed tar.
+2. Once per system, one after the other: `python -I tools/re/port.py OLD NEW --write`. OLD is a build the tables know. It adds an
+   entry for the new build wherever it's sure of every address, and lists the rest. You can run it again at any time.
+3. **LOOK AT THESE**: code that wyzcord depends on changed, often a struct offset. Compare it with the plugin's `native.c`. If it
+   still fits, run it again with `--checked NAME,NAME`. If an offset moved, give it a value per build first.
+4. **BY HAND**: something wasn't found. Find it as above and add the entry, or run it again with `--found OLD=NEW,OLD=NEW`.
+   The table called `wyzcord` comes first: without it no plugin runs.
+5. `python -I -X utf8 tests/check_native.py NEW` checks every entry against the program.
+6. `python -I tools/re/prints.py NEW` writes what the search looks for. Run it for each system after every change to its tables;
+   `tests/test_native_find.py` fails if it's behind.
+7. Build wyzcord and try the plugins in the new Phoenix. A struct can have other fields without any tool here seeing it.
+
+### Canary
+
+Canary's structs differ. `preload/core/builds_canary.h` has the places and struct offsets (`preload/core/layout.h`) wyzcord's
+Settings pages need there, and the search uses them for every Phoenix made that way. All of them have to be there, or no page.
+Only the plugins in `ON_THEIR_OWN` (`preload/core/found.c`) and those with a Canary entry in their tables run.
+
+1. `python -I tools/re/other.py OLD NEW` lines up both programs and writes the entry. OLD is a build in the usual tables. It lists
+   what it couldn't prove and never guesses. `--also ENTRY` compares with the same build's entry for another system.
+2. `python -I tools/re/plugins.py OLD NEW folder,folder --write` does the same for plugins' tables. It also proves each number they
+   know about Phoenix's structs: a new one goes into its lists. One that is another there is `NUMBER(usual, other)`.
+3. `python -I tools/re/prints.py NEW`, then `tests/check_native.py NEW`, then open every page.
+
+An address belongs in a table, never in a `#define`: it would be wrong in the next build. Give a `#define` that only looks like
+an address, such as a colour, a `u` at the end. wyzcord's own tables are `preload/core/builds_linux.h`, `windows/native_builds.h`
+and `macos/native_builds.h`. Phoenix's developer and staff pages are never touched.

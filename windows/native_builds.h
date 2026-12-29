@@ -1,0 +1,240 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The Windows builds (Discord.exe, x64), found by strings, callers and code shaped like Linux's.
+// Struct layouts are Linux's; the sidebar render's frame isn't (logout_entries, logout_state).
+
+static const struct build BUILDS[] = {
+    {"2.0.101989", {
+        [TRANSLATE]      = {0xb37fcb0,  0x40,  0xd449c936ccb95bcf},
+        [RUST_ALLOC]     = {0x69901c0,  0x5d,  0x1cedddfb253a2346},
+        [PAGE_SELECTED]  = {0xa0a0d1e,  0x12,  0x789d4388ced57845},
+        [SIDEBAR_ROW]    = {0x2095c9,   0x40,  0x940e6cf9c24046a5},  // its start only
+        [SIDEBAR_LOGOUT] = {0x175ffd,   0x128, 0x1be4042b8bafd881},
+        [VEC_GROW]       = {0x25f600,   0x30,  0x316d071efd1e55ea},
+        [THEME]          = {0xb6d8f80,  0x40,  0xefc8c75ac6525d97},  // (these: their start only)
+        [PHX_RENDER]     = {0x76c8bce,  0x40,  0x8d4ae0924f4b0c1a},
+        [SIDEBAR_RENDER] = {0x17299a,   0x40,  0xf7e208e7f7a7f532},
+        [NODE_NEW]       = {0xaf97d60,  0x40,  0x3bc2fe7ee96c7dc8},
+        [NODE_ADD]       = {0x7726ae9,  0x40,  0x5e4bbf6f98442a78},
+        [NODE_FLEX]      = {0x795aa5b,  0x33,  0x796260f7b6e4e831},
+        [NODE_COL]       = {0x795af75,  0x33,  0x95d62456f13197f7},
+        [NODE_GAP]       = {0xd78e4,    0x4e,  0x7505feba06890135},
+        [REM]            = {0xd3b3358,  0x23,  0x4780c4d550c97290},
+        [TITLE_TEXT]     = {0x7797350,  0x40,  0x016b3691c355a205},
+        [DESC_TEXT]      = {0x77972af,  0x40,  0xaeb0120e67de6abe},
+        [SWITCH_ROW]     = {0x779a756,  0x40,  0x4cd4c4187c4ec39c},
+        [SETTING_WRAP]   = {0x79255ec,  0x40,  0xf63a9d149b4057a4},
+        [GROUP]          = {0x779717a,  0x40,  0xc16310ab95207058},
+        [MSG_RC]         = {0x787160e,  0x40,  0x5c8709de266b6c28},
+        [PHX_MSG]        = {0x7817960,  0x40,  0xc37dbe21a69cd1ae},
+        [PHX_MSG2]       = {0x7848920,  0x40,  0x140250cda65695e5},
+        [SVG_RENDER]     = {0xcfa2fb0,  0x40,  0xf12c23ad815d5d38},
+        [STR_OF]         = {0xed57260,  0x38,  0xce237d71c70d71ea},
+        [LOGIN_FORM]     = {0x86c3812,  0x40,  0xebb81793fd463d30},  // (these: their start only)
+        [LOGIN_MSG]      = {0x87c19d0,  0x40,  0x143049538a2d8b60},
+        [NODE_FULL]      = {0x8821b15,  0x65,  0xe15e96785a983c30},
+        [TEXT_STYLE]     = {0x795b216,  0x40,  0x08484d78d465435b},  // (these: their start only)
+        [TEXT_COLOR]     = {0x795b14a,  0x40,  0xe45ed6e7814a4649},
+        [TEXT_SET]       = {0x772706e,  0x40,  0x7ef169944164316e},
+        [DIVIDER]        = {0x7795ee7,  0x40,  0x978cab7b48430497},
+        [BG]             = {0x795b663, 0x40,  0xafc61485aeff8c22},
+        [BORDER_1]       = {0x795af16, 0x40,  0xe9b0b3e411e4f95e},
+        [BORDER_COLOR]   = {0x795b1b0, 0x40,  0x9f9315124669d905},
+        [ROUNDED]        = {0x780ee57, 0x40,  0x4438e0a7659dfc87},
+        [PAD]            = {0x780e405, 0x40,  0x00722a0c54918d01},
+        [SIZE]           = {0x780eb35, 0x40,  0xe21311a91cc4e871},
+        [FLEX_WRAP]      = {0x795b097, 0x33,  0x07abe9f6df135f4c},
+        [ITEMS_CENTER]   = {0x795a697, 0x33,  0xed810419e70cacb0},
+        [ITEMS_START]    = {0x795a5f5, 0x33,  0x32b4dd83c36f9303},
+        [FLEX_1]         = {0x795aaac, 0x40,  0x61b2178e9d0ca69d},
+        [FLEX_NONE]      = {0x795b017, 0x40,  0x9447c8d941b26c92},
+        [BUTTON_NEW]     = {0x39f3e,   0x40,  0x531ce078266a2dcc},
+        [BUTTON_CLICK]   = {0x785cab5, 0x40,  0xde14383258e2182f},
+        [BUTTON_RENDER]  = {0xaed2b60, 0x40,  0x966eeb61e2212060},
+        [NODE_ID]        = {0x441c0,   0x40,  0x23739a8dd38f8e97},
+        [MIN_W]          = {0x780f234, 0x40,  0x1feea712a40b0393},
+        [OVERFLOW_HIDDEN]= {0x795a9a8, 0x40,  0xdf9c2dc165efa1ff},
+        [JUSTIFY_CENTER] = {0x795a906, 0x33,  0x1f5db7e99beeef32},
+        [SVG_NEW_STR]    = {0xacbe8d0, 0x40,  0x918e2cc0743c056c},
+        [FLEX_ROW]       = {0x795bae7, 0x33,  0x799dfb15a6898bff},
+        [SVG_CHILD]      = {0xab55d10, 0x40,  0xd80dacac5619a248},
+        [APP_NOTIFY]     = {0xb929330, 0x40,  0x8e002300204e6eb8},
+        [INPUT_NEW]      = {0x874e8ec, 0x40,  0xa68313784093df09},
+        [INPUT_RENDER]   = {0x87efcf7, 0x40,  0x04691e72774f4acb},
+        [INPUT_NODE]     = {0x8788a3a, 0x40,  0xc52702e7271b688c},
+        // device icons (PlatformIndicators)
+        [DIV_NEW]        = {0xcfd50a0,  0x16f, 0x93860e1bf3f03b35},
+        [DIV_INTO_ANY]   = {0xce9e1f0,  0x197, 0x6d80a56a4e9f82e6},
+        [NAME_RENDER]    = {0xa4444ad,  0x40,  0x677c0ffc883a8fc6},  // its start only
+        [ICON_RENDER]    = {0xb2cbe00,  0x40,  0x39989d76905350e1},  // its start only
+        [NAME_VIEW]      = {0xe7cd47b,  0x40,  0x475b1190520326bc},  // its start only
+        [CHILDREN_PUSH]  = {0xcf394b0,  0x1ed, 0xa420ba4547aeff32},
+        [DIV_FLEX]       = {0xcffd720,  0x6d,  0x4e14d9753e8b499c},
+        [DIV_FLEX_COL]   = {0xcffdac0,  0x6d,  0xc0e4e0f57a0d598e},
+        [QR_COLUMN]      = {0x86c73a6,  0x40,  0x91080fd96f65dc54},  // its start only
+        // WhoReacted
+        [REACTION_SLOT]  = {0x30b7311,  0x40,  0xe74ba59515558b34},  // (these: their start only)
+        [PILL_CONTENTS]  = {0x7e7baf6,  0x40,  0xe4830986b10fbc1f},
+        [NODE_IMAGE]     = {0xacbede0,  0x40,  0xe04fa0dfbd2abfd8},
+        [NODE_PUSH]      = {0x81f5b99,  0x40,  0xf2505aa379e08a84},
+        [NODE_MARGIN_LEFT]={0xa0609e3,  0x40,  0x7f6edb496516b594},
+        [CURRENT_VIEW]   = {0xb95b2a0,  0x24,  0x503022cb43082a6d},  // as quick_reply's QR_VIEW
+        // QuickCSS: as on Linux
+        [SYNC_THEMES]    = {0xb72a920,  0x40,  0x105abcac099384ca},
+        [REFRESH]        = {0xb9268b0,  0x40,  0x8a43c333fa0d240c},
+        [PAGE_SCROLL]    = {0x97d0d,   0x40,  0xbdfc6328f8792a48},   // as on Linux
+        [PAINT_QUAD]     = {0xb950690,  0x40,  0x451617e50cd84063},
+        [REGION_RENDER]  = {0x8d9a74b, 0x97f, 0x59e99e190bb418cc},   // whole, for the offset in it
+    }, 0x17522b50, 0x20565890, 0x3e8, 0x1d20 - 0xc10, 0x170dbe50, 0x1d58 - 0xc10, 0x171e0588,
+       0x147a0be8, 752, 0x3c910ae453de414f,   // QuickCSS: the colour tokens' names
+       0x205627e8},   // and the built-in themes: what the only `n * 0xc28` lookups index
+    {"2.0.102170", {
+        [TRANSLATE]      = {0xb37fcb0,  0x40,  0xd449c936ccb95bcf},
+        [RUST_ALLOC]     = {0x69901c0,  0x5d,  0xf85e35a0dd99e02f},
+        [PAGE_SELECTED]  = {0xa0a0d1e,  0x12,  0x789d4388ced57845},
+        [SIDEBAR_ROW]    = {0x2095c9,   0x40,  0xec589afdc38b85d6},  // its start only
+        [SIDEBAR_LOGOUT] = {0x175ffd,   0x128, 0xba70d299cd58c7a1},
+        [VEC_GROW]       = {0x25f600,   0x30,  0x316d071efd1e55ea},
+        [THEME]          = {0xb6d8f80,  0x40,  0xefc8c75ac6525d97},  // (these: their start only)
+        [PHX_RENDER]     = {0x76c8bce,  0x40,  0x8d4ae0924f4b0c1a},
+        [SIDEBAR_RENDER] = {0x17299a,   0x40,  0x4686d2375569fae5},
+        [NODE_NEW]       = {0xaf97d60,  0x40,  0x3bc2fe7ee96c7dc8},
+        [NODE_ADD]       = {0x7726ae9,  0x40,  0x5e4bbf6f98442a78},
+        [NODE_FLEX]      = {0x795aa5b,  0x33,  0x796260f7b6e4e831},
+        [NODE_COL]       = {0x795af75,  0x33,  0x95d62456f13197f7},
+        [NODE_GAP]       = {0xd78e4,    0x4e,  0x7505feba06890135},
+        [REM]            = {0xd3bdc98,  0x23,  0xed036b867be94e1e},
+        [TITLE_TEXT]     = {0x7797350,  0x40,  0x016b3691c355a205},
+        [DESC_TEXT]      = {0x77972af,  0x40,  0xaeb0120e67de6abe},
+        [SWITCH_ROW]     = {0x779a756,  0x40,  0x4cd4c4187c4ec39c},
+        [SETTING_WRAP]   = {0x79255ec,  0x40,  0xd3bebfc3c1e95e1d},
+        [GROUP]          = {0x779717a,  0x40,  0x8baad3d0b07dcee5},
+        [MSG_RC]         = {0x787160e,  0x40,  0x5c8709de266b6c28},
+        [PHX_MSG]        = {0x7817960,  0x40,  0xc37dbe21a69cd1ae},
+        [PHX_MSG2]       = {0x7848920,  0x40,  0x140250cda65695e5},
+        [SVG_RENDER]     = {0xcfa4d20,  0x40,  0xf12c23ad815d5d38},
+        [STR_OF]         = {0xed714e0,  0x38,  0xce237d71c70d71ea},
+        [LOGIN_FORM]     = {0x86c3812,  0x40,  0xebb81793fd463d30},  // (these: their start only)
+        [LOGIN_MSG]      = {0x87c19d0,  0x40,  0x143049538a2d8b60},
+        [NODE_FULL]      = {0x8821b15,  0x65,  0xe15e96785a983c30},
+        [TEXT_STYLE]     = {0x795b216,  0x40,  0x118a6bf6974b9261},  // (these: their start only)
+        [TEXT_COLOR]     = {0x795b14a,  0x40,  0x262503cbea77cecd},
+        [TEXT_SET]       = {0x772706e,  0x40,  0x7ef169944164316e},
+        [DIVIDER]        = {0x7795ee7,  0x40,  0x5d13bcb8b462fa20},
+        [BG]             = {0x795b663, 0x40,  0x3bd08c5697be79e4},
+        [BORDER_1]       = {0x795af16, 0x40,  0x9a14842f6227a47e},
+        [BORDER_COLOR]   = {0x795b1b0, 0x40,  0x5e8f3eb1994d1706},
+        [ROUNDED]        = {0x780ee57, 0x40,  0x4438e0a7659dfc87},
+        [PAD]            = {0x780e405, 0x40,  0x00722a0c54918d01},
+        [SIZE]           = {0x780eb35, 0x40,  0xe21311a91cc4e871},
+        [FLEX_WRAP]      = {0x795b097, 0x33,  0x07abe9f6df135f4c},
+        [ITEMS_CENTER]   = {0x795a697, 0x33,  0xed810419e70cacb0},
+        [ITEMS_START]    = {0x795a5f5, 0x33,  0x32b4dd83c36f9303},
+        [FLEX_1]         = {0x795aaac, 0x40,  0x61b2178e9d0ca69d},
+        [FLEX_NONE]      = {0x795b017, 0x40,  0x9447c8d941b26c92},
+        [BUTTON_NEW]     = {0x39f3e,   0x40,  0x195c2f79aa8a219d},
+        [BUTTON_CLICK]   = {0x785cab5, 0x40,  0x0a966190f5fe8857},
+        [BUTTON_RENDER]  = {0xaed2b60, 0x40,  0x966eeb61e2212060},
+        [NODE_ID]        = {0x441c0,   0x40,  0x35aae34cb58827b8},
+        [MIN_W]          = {0x780f234, 0x40,  0x1feea712a40b0393},
+        [OVERFLOW_HIDDEN]= {0x795a9a8, 0x40,  0xdf9c2dc165efa1ff},
+        [JUSTIFY_CENTER] = {0x795a906, 0x33,  0x1f5db7e99beeef32},
+        [SVG_NEW_STR]    = {0xacbe8d0, 0x40,  0xe2d72c48ed877135},
+        [FLEX_ROW]       = {0x795bae7, 0x33,  0x799dfb15a6898bff},
+        [SVG_CHILD]      = {0xab55d10, 0x40,  0xd80dacac5619a248},
+        [APP_NOTIFY]     = {0xb929330, 0x40,  0x8e002300204e6eb8},
+        [INPUT_NEW]      = {0x874e8ec, 0x40,  0xa10eb1e2d0e8afba},
+        [INPUT_RENDER]   = {0x87efcf7, 0x40,  0x04691e72774f4acb},
+        [INPUT_NODE]     = {0x8788a3a, 0x40,  0x4b2e66be09394ec4},
+        // device icons (PlatformIndicators)
+        [DIV_NEW]        = {0xcfd6e10,  0x16f, 0xefc4310357a617bc},
+        [DIV_INTO_ANY]   = {0xce9ff60,  0x197, 0xfefbd58cf1b2b9b0},
+        [NAME_RENDER]    = {0xa4444ad,  0x40,  0x71cc9e7951d3be4e},  // its start only
+        [ICON_RENDER]    = {0xb2cbe00,  0x40,  0x7fe3f2b8c0903ae8},  // its start only
+        [NAME_VIEW]      = {0xe7ee0cb,  0x40,  0x475b1190520326bc},  // its start only
+        [CHILDREN_PUSH]  = {0xcf3b220,  0x1ed, 0x32037421a6cd8eb3},
+        [DIV_FLEX]       = {0xcfff490,  0x6d,  0x3013d6a687f09312},
+        [DIV_FLEX_COL]   = {0xcfff830,  0x6d,  0x9e5780216c0d7a4e},
+        [QR_COLUMN]      = {0x86c73a6,  0x40,  0x91080fd96f65dc54},  // its start only
+        // WhoReacted
+        [REACTION_SLOT]  = {0x30b7311,  0x40,  0xe74ba59515558b34},  // (these: their start only)
+        [PILL_CONTENTS]  = {0x7e7baf6,  0x40,  0xe4830986b10fbc1f},
+        [NODE_IMAGE]     = {0xacbede0,  0x40,  0xe04fa0dfbd2abfd8},
+        [NODE_PUSH]      = {0x81f5b99,  0x40,  0xf2505aa379e08a84},
+        [NODE_MARGIN_LEFT]={0xa0609e3,  0x40,  0x7f6edb496516b594},
+        [CURRENT_VIEW]   = {0xb95b2a0,  0x24,  0x503022cb43082a6d},  // as quick_reply's QR_VIEW
+        // QuickCSS: as on Linux
+        [SYNC_THEMES]    = {0xb72a920,  0x40,  0x105abcac099384ca},
+        [REFRESH]        = {0xb9268b0,  0x40,  0x8a43c333fa0d240c},
+        [PAGE_SCROLL]    = {0x97d0d,   0x40,  0xbdfc6328f8792a48},   // as on Linux
+        [PAINT_QUAD]     = {0xb950690,  0x40,  0x451617e50cd84063},
+        [REGION_RENDER]  = {0x8d9a74b, 0x97f, 0x555e2fc8352f98bf},   // whole, for the offset in it
+    }, 0x17527b60, 0x2056b6e0, 0x3e8, 0x1d20 - 0xc10, 0x170e0e60, 0x1d58 - 0xc10, 0x171e5598,
+       0x147a5bf8, 752, 0x3c910ae453de414f,   // QuickCSS: the colour tokens' names
+       0x20568638},
+};
+
+// Gradients: PAINT_QUAD's first bytes, and where a Window has its size (what it clips to when there is no other mask)
+#define HAVE_PAINT_QUAD_START
+#define WINDOW_SIZE 0x3c20
+static const uint8_t PAINT_QUAD_START[19] = {  // push r15, r14, r13, r12, rsi, rdi, rbp, rbx; sub rsp, 0x398
+    0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xec, 0x98, 0x03, 0x00, 0x00,
+};
+// REGION_RENDER's first bytes (native/regions.h)
+#define HAVE_REGION_RENDER_START
+static const uint8_t REGION_RENDER_START[19] = {  // push rbp, r15, r14, r13, r12, rsi, rdi, rbx; sub rsp, 0x408
+    0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0x08, 0x04, 0x00, 0x00,
+};
+// THEME's first bytes, up to its first call, which the trampoline makes again (hook_call)
+#define HAVE_THEME_START
+static const uint8_t THEME_START[13] = {        // push rsi, rdi, rbx; sub rsp, 0x80; mov rsi, rcx (then call)
+    0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0x80, 0x00, 0x00, 0x00, 0x48, 0x89, 0xce,
+};
+
+// The first bytes of each function we hook: nothing rip-relative, so a copy runs anywhere
+static const uint8_t ROW_START[19] = {          // push rbp, rsi, rdi, rbx; sub rsp, 0xa8; lea rbp, [rsp+0x80]
+    0x55, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0xa8, 0x00, 0x00, 0x00, 0x48, 0x8d, 0xac, 0x24, 0x80, 0x00, 0x00, 0x00,
+};
+static const uint8_t SIDEBAR_START[17] = {      // push rbp, r15, r14, r13, r12, rsi, rdi, rbx; mov eax, 0x1ea8 (then __chkstk)
+    0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0xb8, 0xa8, 0x1e, 0x00, 0x00,
+};
+static const uint8_t PHX_RENDER_START[19] = {   // push rbp, r15, r14, r13, r12, rsi, rdi, rbx; sub rsp, 0x828
+    0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0x28, 0x08, 0x00, 0x00,
+};
+static const uint8_t PAGE_SCROLL_START[17] = {  // push rbp, r15, r14, rsi, rdi, rbx; sub rsp, 0x58; lea rbp, [rsp+0x50]
+    0x55, 0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x58, 0x48, 0x8d, 0x6c, 0x24, 0x50,
+};
+static const uint8_t PHX_MSG_START[15] = {      // push r14, rsi, rdi, rbx; sub rsp, 0x38; mov rsi, r9; mov rdi, r8
+    0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x38, 0x4c, 0x89, 0xce, 0x4c, 0x89, 0xc7,
+};
+static const uint8_t PHX_MSG2_START[20] = {     // push rbp, rsi, rdi; sub rsp, 0x50; lea rbp, [rsp+0x50]; mov qword [rbp-8], -2
+    0x55, 0x56, 0x57, 0x48, 0x83, 0xec, 0x50, 0x48, 0x8d, 0x6c, 0x24, 0x50, 0x48, 0xc7, 0x45, 0xf8, 0xfe, 0xff, 0xff, 0xff,
+};
+static const uint8_t MSG_RC_START[20] = {       // push rbp, rsi, rdi; sub rsp, 0x70; lea rbp, [rsp+0x70]; mov qword [rbp-8], -2
+    0x55, 0x56, 0x57, 0x48, 0x83, 0xec, 0x70, 0x48, 0x8d, 0x6c, 0x24, 0x70, 0x48, 0xc7, 0x45, 0xf8, 0xfe, 0xff, 0xff, 0xff,
+};
+static const uint8_t SVG_RENDER_START[17] = {   // push rbp, r15, r14, rsi, rdi, rbx; sub rsp, 0x48; lea rbp, [rsp+0x40]
+    0x55, 0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x48, 0x48, 0x8d, 0x6c, 0x24, 0x40,
+};
+static const uint8_t LOGIN_FORM_START[19] = {   // push rbp, r15, r14, r13, r12, rsi, rdi, rbx; sub rsp, 0x7f8
+    0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0xf8, 0x07, 0x00, 0x00,
+};
+static const uint8_t LOGIN_MSG_START[15] = {    // push r14, rsi, rdi, rbx; sub rsp, 0x78; mov rsi, r9; mov rdi, r8
+    0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x78, 0x4c, 0x89, 0xce, 0x4c, 0x89, 0xc7,
+};
+static const uint8_t QR_COLUMN_START[19] = {    // push rbp, r15, r14, r13, r12, rsi, rdi, rbx; sub rsp, 0x6f8
+    0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0xf8, 0x06, 0x00, 0x00,
+};
+static const uint8_t NAME_START[17] = {         // push rbp, r15, r14, r13, r12, rsi, rdi, rbx; mov eax, 0x1688 (then __chkstk)
+    0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0xb8, 0x88, 0x16, 0x00, 0x00,
+};
+static const uint8_t NAME_VIEW_START[19] = {    // push rbp, r15, r14, r13, r12, rsi, rdi, rbx; sub rsp, 0xa8
+    0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0xa8, 0x00, 0x00, 0x00,
+};
+// WhoReacted: the slot a reaction pill sits in
+#define HAVE_REACTION_SLOT_START
+static const uint8_t REACTION_SLOT_START[21] = { // push rbp, r14, rsi, rdi, rbx; sub rsp, 0x6b0; lea rbp, [rsp+0x80]
+    0x55, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0xb0, 0x06, 0x00, 0x00, 0x48, 0x8d, 0xac, 0x24, 0x80, 0x00, 0x00, 0x00,
+};
+static const uint8_t PILL_CONTENTS_START[19] = { // push rbp, rsi, rdi, rbx; sub rsp, 0x1a8; lea rbp, [rsp+0x80]
+    0x55, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0xa8, 0x01, 0x00, 0x00, 0x48, 0x8d, 0xac, 0x24, 0x80, 0x00, 0x00, 0x00,
+};

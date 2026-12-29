@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Adds a small cat that runs after the mouse pointer. The drawings and the movement are wyzcord's own."""
+
+NAME = "Oneko"
+DESCRIPTION = "Adds a small cat that follows your mouse around the window"
+CATEGORY = "Appearance"
+NATIVE = True
+RESTART_NEEDED = False

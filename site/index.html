@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>wyzcord · a client mod for Discord Phoenix</title>
+<meta name="description" content="wyzcord is a client mod for Discord Phoenix, the new native Discord client. 151 plugins for Windows, Linux and macOS. GPL-3.0.">
+<meta property="og:title" content="wyzcord">
+<meta property="og:description" content="A client mod for Discord Phoenix, the new native Discord client.">
+<meta property="og:image" content="https://wyzcord.dev/assets/banner.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:site" content="@wyzcordapp">
+<meta property="og:url" content="https://wyzcord.dev/">
+<link rel="canonical" href="https://wyzcord.dev/">
+<meta name="theme-color" content="#01000b">
+<link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+<link rel="preload" href="assets/fonts/inter-tight.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css?v=1228A">
+</head>
+<body class="home">
+<div class="clouds" id="clouds" aria-hidden="true">
+  <div class="back"></div>
+  <div class="bunnies">
+    <picture><source srcset="assets/bunnies/sleep-still.webp" media="(prefers-reduced-motion: reduce)"><img src="assets/bunnies/sleep.webp" alt="" width="128" height="128"></picture>
+    <picture><source srcset="assets/bunnies/nom-still.webp" media="(prefers-reduced-motion: reduce)"><img src="assets/bunnies/nom.webp" alt="" width="128" height="128"></picture>
+    <picture><source srcset="assets/bunnies/party-still.webp" media="(prefers-reduced-motion: reduce)"><img src="assets/bunnies/party.webp" alt="" width="128" height="128"></picture>
+  </div>
+  <div class="front"></div>
+</div>
+
+<header class="top">
+  <a class="mark" href="/"><picture><source srcset="assets/logo.svg" media="(prefers-reduced-motion: reduce)"><img src="assets/logo-moving.webp" alt="" width="30" height="30"></picture><span>on<b>cord</b></span></a>
+  <nav id="nav">
+    <a href="/" aria-current="page">Home</a>
+    <a href="plugins/">Plugins</a>
+    <a href="vencord/">Vencord</a>
+    <a href="safety/">Safety</a>
+    <a href="https://wyzcord.dev/discord">Discord</a>
+    <a href="https://x.com/wyzcordapp">Twitter</a>
+    <a href="https://github.com/guihzzy/WyzCord">GitHub</a>
+  </nav>
+  <a class="get" href="#install">Install</a>
+  <button class="menu" id="menu" type="button" aria-label="Menu" aria-expanded="false" aria-controls="nav"><span></span></button>
+</header>
+
+<main>
+
+  <section class="hero">
+    <div>
+      <h1>Discord Phoenix, <br>your way.</h1>
+      <p class="lead">wyzcord is a client mod for Discord's new app, with 151 plugins and themes.</p>
+      <p class="lead">Miss your Vencord plugins? Many of them work on Phoenix now.</p>
+      <div class="actions">
+        <a class="button" href="#install">Install</a>
+        <a class="link" href="plugins/">See all 151 plugins</a>
+      </div>
+      <p class="meta"><span id="version">Latest release</span> · GPL-3.0</p>
+    </div>
+    <div class="shots">
+      <div class="strip" id="strip" tabindex="0" role="region" aria-label="Pictures of wyzcord">
+        <picture><source srcset="assets/shot-chat-small.webp" media="(max-width: 620px)" width="520" height="560"><source srcset="assets/shot-chat.webp 1600w, assets/shot-chat-large.webp 2000w" sizes="(min-width: 1900px) 62vw, 66vw" media="(min-width: 1000px)"><img src="assets/shot-chat.webp" data-large="assets/shot-chat-large.webp" data-bunny="wave" alt="Your chat, with a few plugins on" width="1600" height="1000"></picture>
+        <picture><source srcset="assets/shot-themes-small.webp" media="(max-width: 620px)" width="520" height="560"><source srcset="assets/shot-themes.webp 1600w, assets/shot-themes-large.webp 2000w" sizes="(min-width: 1900px) 62vw, 66vw" media="(min-width: 1000px)"><img src="assets/shot-themes.webp" data-large="assets/shot-themes-large.webp" data-bunny="hype" alt="The same chat in other colours" width="1600" height="1000" loading="lazy"></picture>
+        <picture><source srcset="assets/shot-dms-small.webp" media="(max-width: 620px)" width="520" height="560"><source srcset="assets/shot-dms.webp 1600w, assets/shot-dms-large.webp 2000w" sizes="(min-width: 1900px) 62vw, 66vw" media="(min-width: 1000px)"><img src="assets/shot-dms.webp" data-large="assets/shot-dms-large.webp" data-bunny="vibe" alt="DMs in groups, and Spotify" width="1600" height="1000" loading="lazy"></picture>
+      </div>
+      <button class="prev" id="prev" type="button" aria-label="Previous picture">←</button>
+      <button class="next" id="next" type="button" aria-label="Next picture">→</button>
+      <p class="caption"><span id="caption"></span><span id="count"></span></p>
+      <img class="bunny" id="bunny" src="assets/bunnies/wave-still.webp" alt="" width="128" height="128">
+    </div>
+  </section>
+
+  <section class="dm">
+    <div>
+      <p class="lead">wyzcord gets its own section in Discord's settings. Turn on what you like, most of it works right away.</p>
+    </div>
+    <picture><source srcset="assets/shot-settings-small.webp" media="(max-width: 620px)" width="484" height="575"><source srcset="assets/shot-settings.webp 1500w, assets/shot-settings-large.webp 1708w" sizes="(min-width: 1900px) 62vw, 66vw" media="(min-width: 1000px)"><img src="assets/shot-settings.webp" data-large="assets/shot-settings-large.webp" alt="wyzcord's plugins in Discord's settings" width="1500" height="991" loading="lazy"></picture>
+  </section>
+
+  <section id="plugins">
+    <h2>Plugins</h2>
+    <p class="sub">151 plugins, all built in. Many are ports of <a href="https://github.com/Vendicated/Vencord">Vencord's plugins</a>.</p>
+    <dl class="list">
+      <dt>MessageLogger</dt><dd><b class="risk">Risky: Keeps what other people deleted or changed, which Discord removes for everyone.</b> Keeps deleted messages and the earlier text of edited ones.</dd>
+      <dt>SilentTyping</dt><dd>Hides from others that you're typing.</dd>
+      <dt>PlatformIndicators</dt><dd>Shows which devices people are online on.</dd>
+      <dt>WhoReacted</dt><dd><b class="risk">Risky: Sends Discord requests by itself while you scroll, which the normal app doesn't do.</b> Shows the avatars of people who reacted, inside each reaction.</dd>
+      <dt>QuickReply</dt><dd>Starts replies and edits from the keyboard.</dd>
+      <dt>SpotifyControls</dt><dd>Shows a small Spotify player above your account.</dd>
+      <dt>CallTimer</dt><dd>Shows how long you've been in the current call.</dd>
+      <dt>QuickCSS</dt><dd>Recolours Discord with colours you pick or a CSS file.</dd>
+      <dt>MentionAvatars</dt><dd>Shows avatars and role icons in mentions.</dd>
+      <dt>TextReplace</dt><dd>Replaces words in the messages you send by your own rules.</dd>
+      <dt>ClearURLs</dt><dd>Removes tracking from the links you send.</dd>
+      <dt>NoTrack</dt><dd><b class="risk">Risky: Blocks usage data that Discord's app always sends, so Discord could notice it's missing.</b> Keeps usage data from reaching Discord.</dd>
+      <dt>KeywordNotify</dt><dd>Tells you when someone writes one of your keywords.</dd>
+      <dt>Oneko</dt><dd>Adds a small cat that follows your mouse around the window.</dd>
+    </dl>
+    <a class="link" href="plugins/">See all 151 plugins</a>
+  </section>
+
+  <section id="install">
+    <h2>Install</h2>
+    <div class="cols">
+      <div>
+        <h3>Windows</h3>
+        <a class="button" href="https://github.com/guihzzy/WyzCord/releases/latest/download/wyzcord-installer.exe">Download the installer</a>
+        <p>Press <b>Install</b>, open Discord. Run it again to uninstall.</p>
+      </div>
+      <div>
+        <h3>Linux and Mac</h3>
+        <p>Run this, then open <b>wyzcord</b>:</p>
+<div class="command"><pre><code id="command">curl -fsSL https://wyzcord.dev/install.sh | bash</code></pre><button class="copy" id="copy" type="button">Copy</button></div>
+        <p>No terminal? <a href="install/">Use the installer</a>.</p>
+      </div>
+    </div>
+    <h3>What works where</h3>
+    <p class="note"><b>Windows and Linux:</b> everything</p>
+    <p class="note"><b>Mac (Apple silicon):</b> should all work, but it's not tested much yet</p>
+    <p class="note"><b>ARM64 and Intel Macs:</b> only plugins that don't draw anything in Discord</p>
+  </section>
+
+</main>
+
+<footer>
+  <p>wyzcord isn't affiliated with Discord or Vencord. Client mods are against Discord's rules, so if you really care about your account, use an alt.</p>
+  <p class="links"><a href="plugins/">All plugins</a> <i>·</i> <a href="install/">How to install</a> <i>·</i> <a href="vencord/">Vencord on Phoenix</a> <i>·</i> <a href="safety/">Can I get banned?</a> <i>·</i> <a href="privacy/">Privacy</a> <i>·</i> <a href="credits/">Credits</a></p>
+  <p class="links"><a href="https://github.com/guihzzy/WyzCord">GitHub</a> <i>·</i> <a href="https://wyzcord.dev/discord">Discord</a> <i>·</i> <a href="https://x.com/wyzcordapp">Twitter</a> <i>·</i> <a href="https://github.com/guihzzy/WyzCord/releases">Releases</a> <i>·</i> <a href="https://github.com/guihzzy/WyzCord/blob/main/LICENSE">GPL-3.0</a></p>
+</footer>
+
+<dialog class="large" id="large" aria-label="Large picture"><button type="button" aria-label="Close"><img alt=""></button></dialog>
+
+<script>
+(() => {
+  document.getElementById("copy").addEventListener("click", e => {
+    navigator.clipboard.writeText(document.getElementById("command").textContent);
+    e.target.textContent = "Copied";
+  });
+  // the pictures: arrows, and which one is showing
+  const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const strip = document.getElementById("strip"), shots = [...strip.querySelectorAll("img")];
+  const at = () => Math.round(strip.scrollLeft / strip.clientWidth);
+  const go = n => strip.scrollTo({ left: (n + shots.length) % shots.length * strip.clientWidth });
+  const show = () => {
+    const shot = shots[at()], bunny = document.getElementById("bunny"), mood = shot.dataset.bunny;
+    document.getElementById("caption").textContent = shot.alt;
+    if (bunny.dataset.mood !== mood) {
+      bunny.dataset.mood = mood;
+      bunny.src = still ? `assets/bunnies/${mood}-still.webp` : `assets/bunnies/${mood}.webp`;
+    }
+    document.getElementById("count").textContent = `${at() + 1} / ${shots.length}`;
+  };
+  document.getElementById("prev").addEventListener("click", () => go(at() - 1));
+  document.getElementById("next").addEventListener("click", () => go(at() + 1));
+  strip.addEventListener("keydown", e => {
+    const step = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+    if (step) { e.preventDefault(); go(at() + step); }
+  });
+  strip.addEventListener("scroll", show);
+  show();
+  // desktops: a click or Enter opens a picture large; Esc, Enter or another click closes it
+  const large = document.getElementById("large"), wide = matchMedia("(min-width: 1000px)");
+  const open = shot => {
+    if (!wide.matches) return;
+    const picture = large.querySelector("img");
+    picture.src = shot.dataset.large;
+    picture.alt = shot.alt;
+    large.showModal();
+  };
+  const settings = document.querySelector(".dm img");
+  const reach = () => { settings.tabIndex = wide.matches ? 0 : -1; };
+  wide.addEventListener("change", reach);
+  reach();
+  for (const shot of [...shots, settings]) shot.addEventListener("click", () => open(shot));
+  strip.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); open(shots[at()]); } });
+  settings.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); open(settings); } });
+  large.addEventListener("click", () => large.close());
+  // the real latest version, if GitHub answers
+  fetch("https://api.github.com/repos/guihzzy/WyzCord/releases/latest")
+    .then(r => r.ok ? r.json() : null)
+    .then(r => { if (r && r.tag_name) document.getElementById("version").textContent = r.tag_name; })
+    .catch(() => {});
+})();
+</script>
+<script src="clouds.js?v=1225A"></script>
+</body>
+</html>

@@ -1,0 +1,34 @@
+.venv/
+__pycache__/
+preload/wyzcord_preload.so
+preload/wyzcord_preload.*.so
+
+# Windows & Rust build output
+windows/*.dll
+windows/*.exe
+windows/*.o
+windows/*.a
+windows/*.lib
+windows/lib-arm64/
+installer-rs/target/
+build/
+dist/
+*.spec
+COMMIT
+
+# Build leftovers
+*.so.tmp
+*.dylib.tmp
+macos/*.dylib
+*.log
+
+# Python and tool caches
+*.pyc
+.ruff_cache/
+.pytest_cache/
+
+# Test output
+/out*.txt
+.venv
+/python/
+
