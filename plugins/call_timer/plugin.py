@@ -5,6 +5,7 @@ devices."""
 import time
 
 import chat_rows
+import logins
 from wyzcord_api import connection_data, define_settings, my_id
 
 NAME = "CallTimer"
@@ -15,16 +16,26 @@ RESTART_NEEDED = False
 
 FILE = chat_rows.ChatFile("call-timer")
 state = {"channel": None, "since": None}
+by_pid = {}  # discord pid -> {"channel": cid, "since": ms}
 
 
 class Here:
     """Of one account: another one can be connected too."""
 
-    session = channel = None
+    session = channel = pid = None
 
 
 def _write(_value=None):
-    FILE.option("since", state["since"] or "")
+    FILE.clear()
+    if by_pid:
+        FILE.option("scoped", "1")
+        FILE.option("since", "")
+        for pid, info in list(by_pid.items()):
+            if info.get("since"):
+                FILE.set(str(pid), str(info["since"]))
+    else:
+        FILE.option("scoped", "0")
+        FILE.option("since", state["since"] or "")
     FILE.option("format", SETTINGS.store.format)
     FILE.write()
 
@@ -44,16 +55,26 @@ SETTINGS = define_settings(
 )
 
 
-def joined(channel):
+def joined(channel, pid=None):
+    if pid:
+        cur = by_pid.get(pid) or {"channel": None, "since": None}
+        if channel != cur["channel"]:
+            by_pid[pid] = {"channel": channel, "since": int(time.time() * 1000) if channel else None}
+            _write()
+        return
     if channel != state["channel"]:
         state.update(channel=channel, since=int(time.time() * 1000) if channel else None)
         _write()
 
 
 def moved(here, channel):
+    pid = logins.current_pid() or here.pid
+    if pid:
+        here.pid = pid
     before, here.channel = here.channel, channel
-    if channel or state["channel"] in (None, before):  # else the call is another account's
-        joined(channel)
+    cur_ch = (by_pid.get(pid) or {}).get("channel") if pid else state["channel"]
+    if channel or cur_ch in (None, before):  # else the call is another account's
+        joined(channel, pid)
 
 
 EVENTS = ("READY", "VOICE_STATE_UPDATE")

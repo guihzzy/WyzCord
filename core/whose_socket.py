@@ -89,3 +89,30 @@ def _table_pairs(table, pid):
 def _swapped(port):
     """The ports are in network order."""
     return (port & 0xFF) << 8 | port >> 8
+
+
+def pid_of(flow):
+    """The OS PID of the Discord process owning this mitmproxy flow, or None. Cached on flow.metadata."""
+    if flow is None:
+        return None
+    meta = getattr(flow, "metadata", None)
+    if isinstance(meta, dict) and "wyzcord_pid" in meta:
+        return meta["wyzcord_pid"]
+    pid = None
+    try:
+        peer = getattr(getattr(flow, "client_conn", None), "peername", None)
+        sock = getattr(getattr(flow, "client_conn", None), "sockname", None)
+        if peer and sock and os.name == "nt":
+            want = (int(peer[1]), int(sock[1]))
+            table = _windows_table()
+            (count,) = struct.unpack_from("<I", table)
+            for i in range(count):
+                _state, _from, theirs, _to, ours, owner = ROW.unpack_from(table, 4 + i * ROW.size)
+                if (_swapped(theirs), _swapped(ours)) == want:
+                    pid = int(owner)
+                    break
+    except (OSError, ValueError, TypeError, struct.error) as error:
+        log.warning("could not resolve PID of flow: %s", what(error))
+    if isinstance(meta, dict) and pid is not None:
+        meta["wyzcord_pid"] = pid
+    return pid

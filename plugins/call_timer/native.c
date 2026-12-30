@@ -30,7 +30,9 @@ static void ct_format(char *out, size_t n, long long ms, int human) {
 
 static void ct_fill(struct panel_row *r) {
     cr_reload(ct_file);
-    const char *since = cr_opt(ct_file, "since");
+    const char *scoped = cr_opt(ct_file, "scoped");
+    const char *since = cr_get(ct_file, (uint64_t)getpid());
+    if ((!since || !*since) && (!scoped || *scoped != '1')) since = cr_opt(ct_file, "since");
     if (!since || !*since) return;
     long long ms = rd_wall_ms() - (long long)strtoull(since, NULL, 10);
     if (ms < 0) ms = 0;

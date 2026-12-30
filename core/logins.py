@@ -225,6 +225,20 @@ def whose():
     return account_of(here) if isinstance(here, str) else on_screen()
 
 
+def current_pid():
+    """The OS PID of the Discord client process for the current dispatch, or None."""
+    here = getattr(_now, "connection", None)
+    if not isinstance(here, dict):
+        return None
+    flow = here.get("flow")
+    if flow is None:
+        return here.get("pid")
+    pid = whose_socket.pid_of(flow)
+    if pid is not None:
+        here["pid"] = pid
+    return pid
+
+
 def lacks(place, who=None):
     """Is it certain that this account, or the one that what runs now is about, doesn't have this server or DM?"""
     who = who or whose()

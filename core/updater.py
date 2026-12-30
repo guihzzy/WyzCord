@@ -574,6 +574,10 @@ def apply_commit_zip(full_sha, short_sha):
         for d in (ROOT, target_base):
             with contextlib.suppress(OSError):
                 (d / "COMMIT").write_text(full_sha + "\n", encoding="utf-8")
+        # Also fetch updated Windows native binaries (wyzcord.dll, wyzcord.exe, wyzcord-inject.exe)
+        # from the latest GitHub Release and stage them for swap on restart.
+        if os.name == "nt" and install_kind() == "windows":
+            _stage_windows_binaries(tmp_path)
         # Clear Phoenix media caches so updated banner/icon assets show immediately after restart
         if os.name == "nt":
             local_app = Path(os.environ.get("LOCALAPPDATA", ""))
@@ -582,6 +586,66 @@ def apply_commit_zip(full_sha, short_sha):
                 if media_cache.is_dir():
                     shutil.rmtree(media_cache, ignore_errors=True)
         _log("updated to commit %s", short_sha)
+
+
+def _stage_windows_binaries(tmp_path):
+    """Downloads wyzcord-windows.zip from latest release and stages any changed DLL/EXE for restart."""
+    import zipfile
+
+    rel_zip = tmp_path / "wyzcord-windows.zip"
+    url = f"https://github.com/{REPO}/releases/latest/download/wyzcord-windows.zip"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "wyzcord-updater"})
+        with urllib.request.urlopen(req, timeout=120) as r, open(rel_zip, "wb") as f:
+            while chunk := r.read(1 << 16):
+                f.write(chunk)
+        staged = UPDATE_DIR / "staged"
+        staged.mkdir(parents=True, exist_ok=True)
+        changed = []
+        with zipfile.ZipFile(rel_zip, "r") as zf:
+            for name in ("wyzcord.dll", "wyzcord.exe", "wyzcord-inject.exe"):
+                if name not in zf.namelist():
+                    continue
+                raw = zf.read(name)
+                new_hash = hashlib.sha256(raw).hexdigest()
+                cur_file = ROOT / name
+                cur_hash = _sha256(cur_file) if cur_file.is_file() else ""
+                if new_hash != cur_hash:
+                    (staged / name).write_bytes(raw)
+                    changed.append(name)
+        if changed:
+            ps1 = UPDATE_DIR / "finish-update.ps1"
+            s_dir = str(staged).replace("'", "''")
+            r_dir = str(ROOT).replace("'", "''")
+            script = (
+                '$ErrorActionPreference = "SilentlyContinue"\n'
+                "Start-Sleep -Milliseconds 600\n"
+                'foreach ($p in "DiscordDevelopment","Discord","DiscordCanary","DiscordPTB","wyzcord-proxy","wyzcord") {\n'
+                "    Get-Process -Name $p | Stop-Process -Force\n"
+                "}\n"
+                "Start-Sleep -Milliseconds 1500\n"
+                f"$staged = '{s_dir}'\n"
+                f"$root = '{r_dir}'\n"
+                'foreach ($n in "wyzcord.dll","wyzcord.exe","wyzcord-inject.exe") {\n'
+                "    $src = Join-Path $staged $n\n"
+                "    $dst = Join-Path $root $n\n"
+                "    if (Test-Path $src) {\n"
+                "        for ($i = 0; $i -lt 15; $i++) {\n"
+                "            try { Copy-Item -Force $src $dst -ErrorAction Stop; break } catch { Start-Sleep -Milliseconds 400 }\n"
+                "        }\n"
+                "    }\n"
+                "}\n"
+                "Remove-Item -Recurse -Force $staged\n"
+                'foreach ($d in "DiscordDevelopment","Discord","DiscordCanary","DiscordPTB") {\n'
+                '    Remove-Item -Force "$env:LOCALAPPDATA\\$d\\phoenix\\boot-state"\n'
+                "}\n"
+                'Start-Process -FilePath (Join-Path $root "wyzcord.exe")\n'
+                "Remove-Item -Force $MyInvocation.MyCommand.Path\n"
+            )
+            ps1.write_text(script, encoding="utf-8")
+            _log("staged native binaries for restart: %s", ", ".join(changed))
+    except Exception as e:
+        _log("could not stage Windows binaries from release: %s", e)
 
 
 def _check(force, again=False):

@@ -90,6 +90,23 @@ def restart_discord():
     """A separate process does it, because this proxy is stopped too."""
     root = updater.ROOT
     if os.name == "nt":
+        finish = updater.UPDATE_DIR / "finish-update.ps1"
+        if finish.is_file():
+            subprocess.Popen(
+                [
+                    "powershell.exe",
+                    "-NoProfile",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                    str(finish),
+                ],
+                close_fds=True,
+                creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NO_WINDOW,
+            )
+            return
         exe = root / "wyzcord.exe"
         # a fresh PyInstaller environment for it (see windows/wyzcord.py)
         env = dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT="1")

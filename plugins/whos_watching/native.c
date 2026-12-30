@@ -31,7 +31,9 @@ static void *ww_draw(size_t row, const struct panel_row *r, void *style) {
 
 static void ww_fill(struct panel_row *r) {
     cr_reload(ww_file);
-    const char *raw = cr_opt(ww_file, "avatars");
+    const char *scoped = cr_opt(ww_file, "scoped");
+    const char *raw = cr_get(ww_file, (uint64_t)getpid());
+    if ((!raw || !*raw) && (!scoped || *scoped != '1')) raw = cr_opt(ww_file, "avatars");
     if (!raw || !*raw) {
         ww_count = 0;
         return;
