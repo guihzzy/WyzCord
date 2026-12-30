@@ -544,6 +544,7 @@ static void ub_draw(struct ov_vec *v, void *style) {
 #define VCL_MAX_TOASTS 5
 #define VCL_TOAST_MS 5000
 #define VCL_MSG_BASE 50   // DL_MSG + 50..54
+#define VCL_HEADER_BTN 58 // DL_MSG + 58: open Logs de Voz modal from top header bar
 
 struct vcl_toast {
     uint64_t seq;
@@ -669,6 +670,33 @@ static void vcl_toast_clicked(uint32_t action) {
     }
 }
 
+static void vcl_header_clicked(uint32_t action) {
+    if (action - DL_MSG != VCL_HEADER_BTN) return;
+    char cmd[48];
+    snprintf(cmd, sizeof cmd, "open %d", (int)getpid());
+    panel_request("VoiceChannelLog", cmd);
+}
+
+static void vcl_header_draw(struct ov_vec *v, void *style) {
+    buf box, any;
+    uint8_t *s = dl_div(box);
+    if (!s) return;
+    s[DL_S_POSITION] = 1;
+    s[CR_S_DISPLAY] = 1;
+    s[CR_S_ALIGN_ITEMS] = 4;
+    s[DL_S_JUSTIFY] = 4;
+    cr_put(s, DL_S_INSET + 0, 0, ZOOMED(2));
+    cr_put(s, DL_S_INSET + 8, 0, ZOOMED(204));
+    cr_put(s, DL_S_SIZE + 0, 0, ZOOMED(28));
+    cr_put(s, DL_S_SIZE + 8, 0, ZOOMED(28));
+
+    uint16_t icon = icon_named("Transcript", icon_named("Clock", 0xffff));
+    void *btn = dl_button_sized(SMALL, VCL_HEADER_BTN, "wyzcord-vcl-hdr", "", BARE, icon, style);
+    if (dl_push(box, "wyzcord-vcl-hdr-box", btn, vcl_header_clicked)) return;
+    CALL_OUT((into_any_fn)at(DIV_INTO_ANY), any, box);
+    dl_vec_push(v, any);
+}
+
 static void vcl_toast_draw(struct ov_vec *v, void *style) {
     if (!vcl_ntoasts) return;
     long long now = wyzcord_now_ms();
@@ -680,12 +708,17 @@ static void vcl_toast_draw(struct ov_vec *v, void *style) {
     uint8_t *s = dl_div(holder);
     if (!s) return;
     s[DL_S_POSITION] = 1;
+    s[CR_S_DISPLAY] = 1;
+    s[CR_S_DIRECTION] = 1;
+    cr_put(s, DL_S_SIZE + 0, 0, ZOOMED(440));
     if (is_bottom) cr_put(s, DL_S_INSET + 16, 0, ZOOMED(18));
     else cr_put(s, DL_S_INSET + 0, 0, ZOOMED(44));
     if (is_left) cr_put(s, DL_S_INSET + 24, 0, ZOOMED(18));
     else cr_put(s, DL_S_INSET + 8, 0, ZOOMED(18));
 
     void *stack = GAP(COL(NEW()), ZOOMED(10));
+    uint8_t *sts = cr_node_style(&stack);
+    cr_put(sts, DL_S_SIZE + 0, 2, 1.0f);
     for (int i = 0; i < vcl_ntoasts; i++) {
         const struct vcl_toast *t = &vcl_toasts[i];
         float total = (float)VCL_TOAST_MS / 1000.0f;
@@ -706,6 +739,7 @@ static void vcl_toast_draw(struct ov_vec *v, void *style) {
         float exit_ease = 1.0f - inv_ex * inv_ex * inv_ex;
 
         float anim = enter_ease * (1.0f - exit_ease);
+        if (anim < 0.08f && secs < 0.35f) anim = 0.08f;
         if (anim < 0.0f) anim = 0.0f;
         if (anim > 1.0f) anim = 1.0f;
         float slide = 45.0f * (1.0f - anim);
@@ -721,9 +755,11 @@ static void vcl_toast_draw(struct ov_vec *v, void *style) {
 
         // Header left: [voice icon] LOGS DE VOZ • [glow dot] [status]
         void *hleft = GAP(DO(ITEMS_CENTER, ROW(NEW())), ZOOMED(8));
-        uint16_t vicon = icon_named("VoiceNormal", icon_named("Audio", 0xffff));
+        uint16_t vicon = icon_named("VoiceNormal", 0xffff);
         if (vicon != 0xffff) {
-            void *ic = dl_button_sized(SMALL, 0, "wyzcord-vcl-ic", "", BARE, vicon, style);
+            char ic_id[32];
+            snprintf(ic_id, sizeof ic_id, "wyzcord-vcl-ic%d", i);
+            void *ic = dl_button_sized(SMALL, (uint32_t)(VCL_MSG_BASE + i), ui_str(ic_id), "", BARE, vicon, style);
             hleft = ADD_FIXED(hleft, ic);
         }
         hleft = ADD_FIXED(hleft, view_styled("LOGS DE VOZ", 3, 0xf2f2f2ff));
@@ -793,16 +829,19 @@ static void vcl_toast_draw(struct ov_vec *v, void *style) {
         cs[DL_S_OVERFLOW + 1] = 2;
         cr_put(cs, DL_S_OPACITY, 1, anim);
 
-        if (slide > 0.5f) {
-            void *wrap = ROW(NEW());
-            uint8_t *ws = cr_node_style(&wrap);
-            if (is_left) cr_put(ws, BX_PADDING + 8, 0, ZOOMED(slide));
-            else cr_put(ws, BX_PADDING + 24, 0, ZOOMED(slide));
+        void *wrap = ROW(NEW());
+        uint8_t *ws = cr_node_style(&wrap);
+        cr_put(ws, DL_S_SIZE + 0, 2, 1.0f);
+        if (is_left) {
+            if (slide > 0.5f) cr_put(ws, BX_PADDING + 8, 0, ZOOMED(slide));
             wrap = ADD_FIXED(wrap, card);
-            stack = ADD_FIXED(stack, wrap);
+            wrap = ADD(wrap, DO(FLEX_1, NEW()));
         } else {
-            stack = ADD_FIXED(stack, card);
+            wrap = ADD(wrap, DO(FLEX_1, NEW()));
+            if (slide > 0.5f) cr_put(ws, BX_PADDING + 24, 0, ZOOMED(slide));
+            wrap = ADD_FIXED(wrap, card);
         }
+        stack = ADD_FIXED(stack, wrap);
     }
 
     vcl_ensure_anim();
@@ -826,8 +865,10 @@ static void dl_list(struct ov_vec *v, void *window, void **cx) {
     }
     ub_poll();
     vcl_toast_poll();
-    if (ub_visible && !dl_open && !dl_own && dl_can_draw()) ub_draw(v, theme_style(cx[0]));
-    if (vcl_ntoasts && !dl_own && dl_can_draw()) vcl_toast_draw(v, theme_style(cx[0]));
+    void *style = theme_style(cx[0]);
+    if (native_on("VoiceChannelLog") && !dl_open && !dl_own && dl_can_draw()) vcl_header_draw(v, style);
+    if (ub_visible && !dl_open && !dl_own && dl_can_draw()) ub_draw(v, style);
+    if (vcl_ntoasts && !dl_own && dl_can_draw()) vcl_toast_draw(v, style);
     if (dl_open && !dl_own && dl_can_draw()) dl_draw(v, window, cx);
 }
 
