@@ -512,7 +512,7 @@ static void ub_draw(struct ov_vec *v, void *style) {
     cr_put(s, DL_S_SIZE + 0, 2, 1.0f);   // width: 100%
 
     const char *msg = ub_updating ? "Atualizando WyzCord... o Discord vai reiniciar em instantes." : ub_text;
-    void *label = view_styled(ui_str(msg), 15, 0xffd0dfff);
+    void *label = view_styled(ui_str(msg), 15, 0xe8fff1ff);
     void *mid = GAP(DO(ITEMS_CENTER, ROW(NEW())), ZOOMED(12));
     mid = ADD_FIXED(mid, label);
     if (!ub_updating) {
@@ -525,10 +525,10 @@ static void ub_draw(struct ov_vec *v, void *style) {
     row = ADD_FIXED(row, mid);
     row = ADD(row, DO(FLEX_1, NEW()));
     row = ADD_FIXED(row, close_btn);
-    row = F(PAD, U(BG, row, 0x3b0c1eff), ZOOMED(6));
+    row = F(PAD, U(BG, row, 0x0d3321ff), ZOOMED(6));
     uint8_t *rs = cr_node_style(&row);
     cr_put(rs, DL_S_SIZE + 0, 2, 1.0f);
-    U(BORDER_COLOR, DO(BORDER_1, row), 0xe81d6288);
+    U(BORDER_COLOR, DO(BORDER_1, row), 0x23a55a99);
 
     if (dl_push(bar, "wyzcord-update-bar", row, ub_clicked)) return;
     CALL_OUT((into_any_fn)at(DIV_INTO_ANY), any, bar);

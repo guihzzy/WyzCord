@@ -688,7 +688,7 @@ def _check(force, again=False):
         _set(state="available", latest=short_sha)
         with contextlib.suppress(OSError):
             UPDATE_BAR.parent.mkdir(parents=True, exist_ok=True)
-            bar_text = f"Nova atualização do WyzCord disponível ({short_sha}): {msg}"
+            bar_text = 'Nova versão disponível do WyzCord, clique em "Atualizar" para receber as novas modificações.'
             UPDATE_BAR.write_text(f"{short_sha}\t{bar_text}\n", encoding="utf-8")
         told = DATA / "update-told"
         already = ""
@@ -699,7 +699,7 @@ def _check(force, again=False):
                 DATA.mkdir(parents=True, exist_ok=True)
                 told.write_text(full_sha, encoding="utf-8")
             hooks["notify"](
-                f"Nova atualização do WyzCord ({short_sha}): {msg}",
+                'Nova versão disponível do WyzCord, clique em "Atualizar" para receber as novas modificações.',
                 ("Atualizar Agora", apply_from_notification),
                 "Abra WyzCord Settings → Updater e clique em Update Now.",
             )
