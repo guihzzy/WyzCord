@@ -413,10 +413,12 @@ static int panel_beside(const struct native_build *b, int i_pair, int i_tip, con
     return pn_orig_pair ? 0 : -1;
 }
 
-static int panel_voice_hook(const struct native_build *b, int i_voice) {
-    if (pn_orig_voice || !b || !b->fn[i_voice].addr) return -1;
-    pn_orig_voice = (pn_voice_fn)native_hook(b, i_voice, (void *)pn_voice_hook);
-    if (pn_orig_voice) LOG("panel: voice rows placed above Voz conectada\n");
+static int panel_voice_hook_at(uintptr_t rva, uint64_t want_fnv, const uint8_t *start, size_t start_n) {
+    if (pn_orig_voice || !rva || rva < code_start || rva + 0x40 > code_end) return -1;
+    const uint8_t *p = (const uint8_t *)(base + rva);
+    if (fnv1a(p, 0x40) != want_fnv) return -1;
+    pn_orig_voice = (pn_voice_fn)hook(CODE(base + rva), start, start_n, (void *)pn_voice_hook);
+    if (pn_orig_voice) LOG("panel: voice rows placed between top panel and Voz conectada\n");
     return pn_orig_voice ? 0 : -1;
 }
 
