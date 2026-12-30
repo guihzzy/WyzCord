@@ -53,6 +53,54 @@ def load_manifest():
         return {"files": []}
 
 
+def _manifest_branches(data=None):
+    """Returns {branch_key: {"files": [...], "autostart": ...}}, migrating v1 manifests."""
+    data = load_manifest() if data is None else data
+    raw = data.get("branches")
+    if isinstance(raw, dict):
+        out = {}
+        for k, v in raw.items():
+            if isinstance(v, dict):
+                out[k] = {"files": list(v.get("files") or []), "autostart": v.get("autostart")}
+        return out
+    if not manifest_path().exists() and not data.get("files") and not data.get("discord") and not data.get("autostart"):
+        return {}
+    key = data.get("discord") or STABLE.key
+    return {key: {"files": list(data.get("files") or []), "autostart": data.get("autostart")}}
+
+
+def _save_branches(branches, primary=None):
+    path = manifest_path()
+    if not branches:
+        path.unlink(missing_ok=True)
+        try:
+            backup_dir().rmdir()
+        except OSError:
+            pass
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".json.tmp")
+    if primary not in branches:
+        primary = next(iter(branches))
+    flat_files = []
+    for b in branches.values():
+        flat_files.extend(b.get("files") or [])
+    clean = {}
+    for k, b in branches.items():
+        item = {"files": list(b.get("files") or [])}
+        if b.get("autostart"):
+            item["autostart"] = b["autostart"]
+        clean[k] = item
+    data = {"version": 2, "files": flat_files, "branches": clean}
+    if primary != STABLE.key:
+        data["discord"] = primary
+    primary_auto = clean[primary].get("autostart")
+    if primary_auto:
+        data["autostart"] = primary_auto
+    tmp.write_text(json.dumps(data, indent=2) + "\n")
+    tmp.replace(path)
+
+
 def save_manifest(entries, autostart=None, discord=STABLE):
     path = manifest_path()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -330,7 +378,9 @@ def find_shortcuts(links=None, discord=STABLE):
 def _inject_windows(links=None, discord=STABLE):
     links = links or LINKS
     exe = wyzcord_exe()
-    entries = {e["path"].lower(): e for e in load_manifest()["files"]}
+    branches = _manifest_branches()
+    prev = branches.get(discord.key, {"files": [], "autostart": None})
+    entries = {e["path"].lower(): e for e in prev.get("files") or []}
     done, notes = [], []
     for path, info in find_shortcuts(links, discord):
         entry = entries.pop(str(path).lower(), {"path": str(path), "backup": None})
@@ -345,20 +395,21 @@ def _inject_windows(links=None, discord=STABLE):
         if not icon or icon.startswith(","):
             ico = discord_installs.folder(discord) / "app.ico"  # the icon of Discord's own shortcuts
             icon = f"{ico},0" if ico.exists() else f"{exe},0"
-        links.write(path, str(exe), "", icon, str(exe.parent))
+        links.write(path, str(exe), f"--discord {discord.key}", icon, str(exe.parent))
         done.append(entry)
     # taken over earlier, removed by Discord since
     for e in entries.values():
         if e.get("backup"):
             Path(e["backup"]).unlink(missing_ok=True)
     # Turning it off in Discord deletes the value. Turned on again, Discord writes its own.
-    autostart = load_manifest().get("autostart")
+    autostart = prev.get("autostart")
     run = RUN.read(discord.program)
     if run and not _is_ours_run(run):
         autostart = run
-        RUN.write(f'"{exe}" --start-inactive', discord.program)
+        RUN.write(f'"{exe}" --discord {discord.key} --start-inactive', discord.program)
         notes.append("Open Discord on startup")
-    save_manifest(done, autostart, discord)
+    branches[discord.key] = {"files": done, "autostart": autostart}
+    _save_branches(branches, primary=discord.key)
     return (
         notes
         or [e["path"] for e in done]
@@ -368,8 +419,12 @@ def _inject_windows(links=None, discord=STABLE):
 
 def _uninject_windows(links=None, discord=STABLE):
     links = links or LINKS
+    branches = _manifest_branches()
+    prev = branches.pop(discord.key, None)
+    if prev is None:
+        return []
     notes = []
-    for e in load_manifest()["files"]:
+    for e in prev.get("files") or []:
         path = Path(e["path"])
         backup = Path(e["backup"]) if e.get("backup") else None
         try:
@@ -386,10 +441,11 @@ def _uninject_windows(links=None, discord=STABLE):
         elif ours:
             path.unlink()
             notes.append(f"{path}: removed")
-    original = load_manifest().get("autostart")
+    original = prev.get("autostart")
     if _is_ours_run(RUN.read(discord.program)) and original:
         RUN.write(original, discord.program)
         notes.append("Open Discord on startup: put back")
+    _save_branches(branches)
     return notes
 
 
@@ -479,27 +535,60 @@ def _chosen():
     (data_dir() / "launcher-chosen").touch()
 
 
-def inject(again=False):
-    """again: look at every Discord, not only those discord_installs.used() allows."""
+def _branch_from_key(key):
+    if not key:
+        return None
+    k = str(key).strip().lower()
+    return next((d for d in discord_installs.ALL if d.key == k), None)
+
+
+def inject(again=False, branch=None):
+    """again: look at every Discord, not only those discord_installs.used() allows.
+    On Windows, injecting a specific branch preserves other already-injected branches."""
     _chosen()
+    wanted = _branch_from_key(branch or os.environ.get("WYZCORD_DISCORD"))
+    if WINDOWS and wanted is not None:
+        if wanted not in discord_installs.allowed():
+            _uninject_windows(discord=wanted)
+            return []
+        return _inject_windows(discord=wanted)
     before = discord_installs.recorded(manifest_path())
     discord = discord_installs.used(None if again else before) or before or STABLE
     if discord not in discord_installs.allowed():  # an wyzcord that used Canary was here
         _put_back(discord)
         return []
-    if before and discord != before:
+    if not WINDOWS and before and discord != before:
         _put_back(before)
     return (_inject_windows if WINDOWS else _inject_mac if MAC else _inject_linux)(discord=discord)
 
 
-def uninject():
+def uninject(branch=None):
     _chosen()
+    wanted = _branch_from_key(branch or os.environ.get("WYZCORD_DISCORD"))
+    if WINDOWS:
+        if wanted is not None:
+            notes = _uninject_windows(discord=wanted)
+            return notes or [f"{wanted.label}: not injected, nothing to undo"]
+        all_branches = discord_installs.recorded_all(manifest_path())
+        if not all_branches:
+            return ["not injected, nothing to undo"]
+        notes = []
+        for d in all_branches:
+            notes.extend(_uninject_windows(discord=d))
+        manifest_path().unlink(missing_ok=True)
+        try:
+            backup_dir().rmdir()
+        except OSError:
+            pass
+        return notes or ["not injected, nothing to undo"]
     before = discord_installs.recorded(manifest_path())
     return _put_back(before) if before else ["not injected, nothing to undo"]
 
 
 def _put_back(discord):
-    notes = _uninject_windows(discord=discord) if WINDOWS else _uninject_mac() if MAC else _uninject_linux()
+    if WINDOWS:
+        return _uninject_windows(discord=discord)
+    notes = _uninject_mac() if MAC else _uninject_linux()
     manifest_path().unlink(missing_ok=True)
     try:
         backup_dir().rmdir()
@@ -518,26 +607,42 @@ def status():
 
 def refresh():
     """For shortcuts Discord's updater made again. wyzcord.exe calls this on each start."""
-    if enabled():
-        try:
+    if not enabled():
+        return
+    try:
+        if WINDOWS:
+            for d in discord_installs.recorded_all(manifest_path()):
+                if d in discord_installs.allowed():
+                    _inject_windows(discord=d)
+        else:
             inject()
-        except Exception:  # Discord should still open
-            pass
+    except Exception:  # Discord should still open
+        pass
+
+
+def _parse_branch_arg(argv):
+    for i, arg in enumerate(argv[2:], start=2):
+        if arg == "--discord" and i + 1 < len(argv):
+            return argv[i + 1]
+        if arg.startswith("--discord="):
+            return arg.split("=", 1)[1]
+    return None
 
 
 def main(argv):
     cmd = argv[1] if len(argv) > 1 else "status"
+    branch = _parse_branch_arg(argv)
     if cmd in ("inject", "repair"):
-        for line in inject(again=True):
+        for line in inject(again=True, branch=branch):
             print("wyzcord: now opens wyzcord:", line)
         if discord_installs.only_canary():
             print(discord_installs.NO_CANARY)
         else:
             print("wyzcord: starting Discord now opens it with wyzcord. Undo with 'wyzcord uninject'.")
     elif cmd == "follow":  # another Discord has Phoenix now, or Canary was used
-        inject()
+        inject(branch=branch)
     elif cmd == "uninject":
-        for line in uninject():
+        for line in uninject(branch=branch):
             print("wyzcord:", line)
         print("wyzcord: Discord opens normally again. 'wyzcord inject' turns it back on.")
     elif cmd == "status":

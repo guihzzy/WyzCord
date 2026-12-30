@@ -98,12 +98,32 @@ def of_program(path):
     return next((d for d in ALL if name in (d.program.lower(), d.label.lower())), STABLE)
 
 
+def recorded_all(manifest):
+    """All Discords whose shortcuts open wyzcord now, in order."""
+    if not Path(manifest).exists():
+        return []
+    try:
+        data = json.loads(Path(manifest).read_text(encoding="utf-8"))
+    except (OSError, ValueError, AttributeError):
+        return [STABLE]
+    branches = data.get("branches")
+    if isinstance(branches, dict) and branches:
+        found = [d for d in ALL if d.key in branches]
+        if found:
+            return found
+    key = data.get("discord")
+    return [next((d for d in ALL if d.key == key), STABLE)]
+
+
 def recorded(manifest):
-    """The Discord whose shortcuts open wyzcord now, or None."""
+    """The primary Discord whose shortcuts open wyzcord now, or None."""
     if not Path(manifest).exists():
         return None
     try:
-        key = json.loads(Path(manifest).read_text(encoding="utf-8")).get("discord")
+        data = json.loads(Path(manifest).read_text(encoding="utf-8"))
+        key = data.get("discord")
+        if not key and isinstance(data.get("branches"), dict) and data["branches"]:
+            key = next(iter(data["branches"]))
     except (OSError, ValueError, AttributeError):
         key = None  # damaged: as if it named none
     return next((d for d in ALL if d.key == key), STABLE)

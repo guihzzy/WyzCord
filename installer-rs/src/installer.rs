@@ -155,15 +155,37 @@ fn find_bootstrap(branch: Branch) -> Option<PathBuf> {
     fallback.is_file().then_some(fallback)
 }
 
-fn injected_branch() -> Option<String> {
+fn injected_branches() -> Vec<String> {
     let manifest = wyzcord_data_dir().join("launcher.json");
-    let raw = fs::read_to_string(manifest).ok()?;
-    let val: serde_json::Value = serde_json::from_str(&raw).ok()?;
-    Some(val.get("discord")?.as_str()?.to_string())
+    let Ok(raw) = fs::read_to_string(manifest) else {
+        return Vec::new();
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return Vec::new();
+    };
+    if let Some(map) = val.get("branches").and_then(|v| v.as_object()) {
+        let keys: Vec<String> = map.keys().cloned().collect();
+        if !keys.is_empty() {
+            return keys;
+        }
+    }
+    if let Some(d) = val.get("discord").and_then(|v| v.as_str()) {
+        return vec![d.to_string()];
+    }
+    if val
+        .get("files")
+        .and_then(|v| v.as_array())
+        .map(|a| !a.is_empty())
+        .unwrap_or(false)
+    {
+        return vec!["stable".to_string()];
+    }
+    Vec::new()
 }
 
 pub fn scan_branches() -> Vec<BranchInfo> {
-    let current = injected_branch();
+    let current = injected_branches();
+    let has_exe = wyzcord_app_dir().join("wyzcord.exe").is_file();
     Branch::ALL
         .iter()
         .map(|&branch| {
@@ -171,8 +193,7 @@ pub fn scan_branches() -> Vec<BranchInfo> {
             let installed = root.is_dir();
             let phoenix_version = newest_phoenix(branch).map(|(v, _)| v);
             let has_bootstrap = find_bootstrap(branch).is_some();
-            let injected = current.as_deref() == Some(branch.key())
-                && wyzcord_app_dir().join("wyzcord.exe").is_file();
+            let injected = has_exe && current.iter().any(|k| k == branch.key());
             BranchInfo {
                 branch,
                 installed,
@@ -253,17 +274,48 @@ fn kill_processes(_branch: Branch, tx: &Sender<WorkerEvent>) {
     thread::sleep(Duration::from_millis(1500));
 }
 
+fn kill_branch_process(branch: Branch, tx: &Sender<WorkerEvent>) {
+    let exe = format!("{}.exe", branch.program());
+    let _ = Command::new("taskkill")
+        .args(["/F", "/T", "/IM", &exe])
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    let _ = tx.send(WorkerEvent::Log(format!("Processo {exe} encerrado.")));
+    thread::sleep(Duration::from_millis(1200));
+}
+
 pub fn install_branch(branch: Branch, tx: Sender<WorkerEvent>) {
     thread::spawn(move || {
         let res = (|| -> Result<String, String> {
-            let _ = tx.send(WorkerEvent::Status(format!(
-                "Fechando {}...",
-                branch.label()
-            )));
-            kill_processes(branch, &tx);
-
             let app_dir = wyzcord_app_dir();
-            if let Some(src) = find_source_root() {
+            let source_root = find_source_root();
+
+            let mut reopen_others: Vec<Branch> = Vec::new();
+            if source_root.is_some() {
+                let prev_injected = injected_branches();
+                for &b in &Branch::ALL {
+                    if b != branch
+                        && prev_injected.iter().any(|k| k == b.key())
+                        && is_process_running(&format!("{}.exe", b.program()))
+                    {
+                        reopen_others.push(b);
+                    }
+                }
+                let _ = tx.send(WorkerEvent::Status(format!(
+                    "Fechando Discord para atualizar binários..."
+                )));
+                kill_processes(branch, &tx);
+            } else {
+                let _ = tx.send(WorkerEvent::Status(format!(
+                    "Fechando {}...",
+                    branch.label()
+                )));
+                kill_branch_process(branch, &tx);
+            }
+
+            if let Some(src) = source_root {
                 let _ = tx.send(WorkerEvent::Status("Copiando arquivos do WyzCord...".into()));
                 let _ = tx.send(WorkerEvent::Log(format!("Origem: {}", src.display())));
                 fs::create_dir_all(&app_dir).map_err(|e| e.to_string())?;
@@ -317,24 +369,14 @@ pub fn install_branch(branch: Branch, tx: Sender<WorkerEvent>) {
                 .stderr(Stdio::null())
                 .status();
 
-            // Uninject any previous branch cleanly first
+            // Inject chosen branch (preserving any other already-injected branches)
             let wyz_exe = app_dir.join("wyzcord.exe");
-            if wyzcord_data_dir().join("launcher.json").is_file() {
-                let _ = Command::new(&wyz_exe)
-                    .arg("uninject")
-                    .creation_flags(CREATE_NO_WINDOW)
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status();
-            }
-
-            // Inject chosen branch
             let _ = tx.send(WorkerEvent::Status(format!(
                 "Injetando no {}...",
                 branch.label()
             )));
             let out = Command::new(&wyz_exe)
-                .arg("inject")
+                .args(["inject", "--discord", branch.key()])
                 .env("WYZCORD_DISCORD", branch.key())
                 .creation_flags(CREATE_NO_WINDOW)
                 .output()
@@ -367,10 +409,26 @@ pub fn install_branch(branch: Branch, tx: Sender<WorkerEvent>) {
                 branch.label()
             )));
             Command::new(&wyz_exe)
+                .args(["--discord", branch.key()])
                 .env("WYZCORD_DISCORD", branch.key())
                 .creation_flags(CREATE_NO_WINDOW)
                 .spawn()
                 .map_err(|e| format!("Injetado, mas falhou ao abrir wyzcord.exe: {e}"))?;
+
+            for other in reopen_others {
+                thread::sleep(Duration::from_millis(1200));
+                let _ = fs::remove_file(
+                    local_appdata()
+                        .join(other.program())
+                        .join("phoenix")
+                        .join("boot-state"),
+                );
+                let _ = Command::new(&wyz_exe)
+                    .args(["--discord", other.key()])
+                    .env("WYZCORD_DISCORD", other.key())
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .spawn();
+            }
 
             thread::sleep(Duration::from_secs(4));
             let proxy_up = is_process_running("wyzcord-proxy.exe");
@@ -401,13 +459,17 @@ fn is_process_running(image: &str) -> bool {
 pub fn uninstall_branch(branch: Branch, tx: Sender<WorkerEvent>) {
     thread::spawn(move || {
         let res = (|| -> Result<String, String> {
-            let _ = tx.send(WorkerEvent::Status("Removendo injeção...".into()));
-            kill_processes(branch, &tx);
+            let _ = tx.send(WorkerEvent::Status(format!(
+                "Removendo injeção do {}...",
+                branch.label()
+            )));
+            kill_branch_process(branch, &tx);
 
             let wyz_exe = wyzcord_app_dir().join("wyzcord.exe");
             if wyz_exe.is_file() {
                 let out = Command::new(&wyz_exe)
-                    .arg("uninject")
+                    .args(["uninject", "--discord", branch.key()])
+                    .env("WYZCORD_DISCORD", branch.key())
                     .creation_flags(CREATE_NO_WINDOW)
                     .output()
                     .map_err(|e| format!("Erro ao desinjetar: {e}"))?;
@@ -494,6 +556,7 @@ pub fn launch_discord(branch: Branch) -> Result<(), String> {
     let _ = fs::remove_file(boot_state);
 
     Command::new(&wyz_exe)
+        .args(["--discord", branch.key()])
         .env("WYZCORD_DISCORD", branch.key())
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()

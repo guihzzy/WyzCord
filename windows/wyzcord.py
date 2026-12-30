@@ -476,6 +476,30 @@ def launcher_module():
 os.environ["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
 
 
+def _consume_discord_arg():
+    """Reads and strips --discord <key> (or --discord=<key>) from sys.argv."""
+    args = sys.argv[1:]
+    rest = []
+    picked = None
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--discord" and i + 1 < len(args):
+            picked = args[i + 1].strip().lower()
+            i += 2
+            continue
+        if a.startswith("--discord="):
+            picked = a.split("=", 1)[1].strip().lower()
+            i += 1
+            continue
+        rest.append(a)
+        i += 1
+    if picked:
+        os.environ["WYZCORD_DISCORD"] = picked
+        sys.argv[1:] = rest
+    return picked
+
+
 def main():
     if len(sys.argv) > 1 and sys.argv[1] == "stop":
         stop_proxy()
@@ -485,10 +509,18 @@ def main():
         sys.exit(0 if ready_to_uninstall("quiet" in sys.argv[2:]) else 2)
     if len(sys.argv) > 1 and sys.argv[1] in ("inject", "uninject", "repair", "status"):
         sys.exit(launcher_module().main(sys.argv))
+    _consume_discord_arg()
     restarting = len(sys.argv) > 1 and sys.argv[1] == "restart"
+    extra_channels = []
     if restarting:
-        # Apply Update. Another Discord that is open without wyzcord stays open.
-        for name in dict.fromkeys((*open_with_wyzcord(), image(newest_phoenix()))):
+        # Apply Update. Remember all Discord channels that were running with wyzcord so we reopen all of them.
+        installs = core_module("discord_installs")
+        open_names = open_with_wyzcord()
+        open_channels = list(dict.fromkeys(installs.of_program(n) for n in open_names))
+        if open_channels:
+            os.environ["WYZCORD_DISCORD"] = open_channels[0].key
+            extra_channels = open_channels[1:]
+        for name in dict.fromkeys((*open_names, image(newest_phoenix()))):
             close_discord(name)
         stop_proxy()
         for _ in range(50):
@@ -518,6 +550,9 @@ def main():
         )
     try:
         open_phoenix(phoenix, name)
+        for ch in extra_channels:
+            cmd = [sys.executable, "--discord", ch.key] if getattr(sys, "frozen", False) else [sys.executable, str(Path(__file__).resolve()), "--discord", ch.key]
+            subprocess.Popen(cmd, creationflags=subprocess.CREATE_NO_WINDOW)
     except Exception as e:
         problem = str(e) if isinstance(e, Broken) else f"wyzcord couldn't start: {type(e).__name__}: {e}"
         show(problem + "\n\nDiscord opens without wyzcord for now.", 0x10)  # MB_ICONERROR

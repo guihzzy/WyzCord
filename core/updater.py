@@ -620,6 +620,11 @@ def _stage_windows_binaries(tmp_path):
             script = (
                 '$ErrorActionPreference = "SilentlyContinue"\n'
                 "Start-Sleep -Milliseconds 600\n"
+                "$channels = @()\n"
+                "$map = @{ DiscordDevelopment = 'dev'; Discord = 'stable'; DiscordCanary = 'canary'; DiscordPTB = 'ptb' }\n"
+                "foreach ($k in $map.Keys) {\n"
+                "    if (Get-Process -Name $k) { $channels += $map[$k] }\n"
+                "}\n"
                 'foreach ($p in "DiscordDevelopment","Discord","DiscordCanary","DiscordPTB","wyzcord-proxy","wyzcord") {\n'
                 "    Get-Process -Name $p | Stop-Process -Force\n"
                 "}\n"
@@ -639,7 +644,14 @@ def _stage_windows_binaries(tmp_path):
                 'foreach ($d in "DiscordDevelopment","Discord","DiscordCanary","DiscordPTB") {\n'
                 '    Remove-Item -Force "$env:LOCALAPPDATA\\$d\\phoenix\\boot-state"\n'
                 "}\n"
-                'Start-Process -FilePath (Join-Path $root "wyzcord.exe")\n'
+                "if ($channels.Count -eq 0) {\n"
+                '    Start-Process -FilePath (Join-Path $root "wyzcord.exe")\n'
+                "} else {\n"
+                "    foreach ($ch in $channels) {\n"
+                '        Start-Process -FilePath (Join-Path $root "wyzcord.exe") -ArgumentList "--discord", $ch\n'
+                "        Start-Sleep -Milliseconds 1200\n"
+                "    }\n"
+                "}\n"
                 "Remove-Item -Force $MyInvocation.MyCommand.Path\n"
             )
             ps1.write_text(script, encoding="utf-8")
