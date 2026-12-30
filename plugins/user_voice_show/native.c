@@ -191,12 +191,54 @@ static void uvs_install(const struct native_build *b) {
         fprintf(stderr, "[wyzcord] UserVoiceShow: couldn't get into the profile\n");
 }
 
+static uint64_t uv_click_id;
+static float uv_click_x, uv_click_y, uv_click_w, uv_click_h;
+
+// Intercepts left-clicks on the voice icon before the underlying DM/member/profile row sees them,
+// and navigates to the voice channel with join=0 (never joins the call).
+static int uv_click_event(void *window, uint8_t *event, void *app) {
+    uint32_t tag;
+    memcpy(&tag, event, sizeof tag);
+    if ((tag != CP_TAG_MOUSE_DOWN && tag != CP_TAG_MOUSE_UP) || event[CP_MOUSE_BUTTON] != CP_LEFT) return 0;
+    float at[2];
+    memcpy(at, event + CP_MOUSE_AT, sizeof at);
+    if (tag == CP_TAG_MOUSE_DOWN) {
+        if (!uv_hover_id || !native_on("UserVoiceShow") || !uv_cards) return 0;
+        float m = 4.0f;
+        int inside = at[0] >= uv_hover_x - m && at[0] <= uv_hover_x + uv_hover_w + m &&
+                     at[1] >= uv_hover_y - m && at[1] <= uv_hover_y + uv_hover_h + m;
+        if (!inside) return 0;
+        uv_click_id = uv_hover_id;
+        uv_click_x = uv_hover_x;
+        uv_click_y = uv_hover_y;
+        uv_click_w = uv_hover_w;
+        uv_click_h = uv_hover_h;
+        return CP_TAKE;
+    }
+    if (!uv_click_id) return 0;
+    uint64_t target = uv_click_id;
+    uv_click_id = 0;
+    float m = 10.0f;
+    int inside = at[0] >= uv_click_x - m && at[0] <= uv_click_x + uv_click_w + m &&
+                 at[1] >= uv_click_y - m && at[1] <= uv_click_y + uv_click_h + m;
+    if (inside && uv_cards && native_on("UserVoiceShow")) {
+        struct uv_card c;
+        if (uv_parse_card(cr_get(uv_cards, target), &c) && c.cid && window && pc_opens_channels()) {
+            uv_hover_id = 0;
+            rd_redraw(DL_VIEW);
+            struct pc_click go = {.window = window, .channel = c.cid};
+            pc_run(&go, app);
+        }
+    }
+    return CP_TAKE;
+}
+
 static void uvt_install(const struct native_build *b) {
-    if (dl_add(b, "UserVoiceShow") || ov_on_list(b, DL_OVERLAYS, uv_tip_overlay))
+    if (dl_add(b, "UserVoiceShow") || ov_on_list(b, DL_OVERLAYS, uv_tip_overlay) || cp_install(b, uv_click_event))
         fprintf(stderr, "[wyzcord] UserVoiceShow: hover tooltip card unavailable\n");
     else {
         rd_on_tick(uv_tip_tick);
-        LOG("UserVoiceShow: hover tooltip card ready\n");
+        LOG("UserVoiceShow: hover tooltip card & channel jump ready\n");
     }
 }
 

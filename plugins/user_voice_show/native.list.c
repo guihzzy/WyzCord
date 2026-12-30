@@ -17,7 +17,6 @@ static int uv_nslots;
 
 static uint64_t uv_hover_id;
 static float uv_hover_x, uv_hover_y, uv_hover_w, uv_hover_h;
-static int uv_hover_pressed = -1;
 static uint64_t uv_asked_id;
 static long long uv_asked_at;
 
@@ -78,43 +77,27 @@ static void uv_maybe_ask_hover(uint64_t id) {
 }
 
 static void uv_icon_heard(int which, const struct ms_event *e) {
+    if (e->kind != MS_MOVE) return;
     uint64_t id = uv_slot_id(which);
-    if (e->kind == MS_MOVE) {
-        if (e->over && id) {
-            int moved = (e->x - uv_hover_x > 2 || uv_hover_x - e->x > 2 || e->y - uv_hover_y > 2 || uv_hover_y - e->y > 2);
-            if (uv_hover_id != id || moved) {
-                uv_hover_id = id;
-                uv_hover_x = e->x;
-                uv_hover_y = e->y;
-                uv_hover_w = e->w;
-                uv_hover_h = e->h;
-                uv_maybe_ask_hover(id);
-                rd_redraw(DL_VIEW);
-            }
-        } else if (!e->over && uv_hover_id) {
-            float m = 4.0f;
-            int in_rect = e->mx >= uv_hover_x - m && e->mx <= uv_hover_x + uv_hover_w + m &&
-                          e->my >= uv_hover_y - m && e->my <= uv_hover_y + uv_hover_h + m;
-            if (!in_rect) {
-                uv_hover_id = 0;
-                rd_redraw(DL_VIEW);
-            }
+    if (e->over && id) {
+        int moved = (e->x - uv_hover_x > 2 || uv_hover_x - e->x > 2 || e->y - uv_hover_y > 2 || uv_hover_y - e->y > 2);
+        if (uv_hover_id != id || moved) {
+            uv_hover_id = id;
+            uv_hover_x = e->x;
+            uv_hover_y = e->y;
+            uv_hover_w = e->w;
+            uv_hover_h = e->h;
+            uv_maybe_ask_hover(id);
+            rd_redraw(DL_VIEW);
         }
-        return;
-    }
-    if (e->kind == MS_DOWN) {
-        if (e->over) uv_hover_pressed = which;
-        return;
-    }
-    if (e->kind != MS_UP || uv_hover_pressed != which) return;
-    uv_hover_pressed = -1;
-    if (!e->over || !id || !uv_cards) return;
-    struct uv_card c;
-    if (uv_parse_card(cr_get(uv_cards, id), &c) && c.cid && e->window && pc_opens_channels()) {
-        uv_hover_id = 0;
-        rd_redraw(DL_VIEW);
-        struct pc_click go = {.window = e->window, .channel = c.cid};
-        pc_run(&go, e->app);
+    } else if (!e->over && uv_hover_id) {
+        float m = 4.0f;
+        int in_rect = e->mx >= uv_hover_x - m && e->mx <= uv_hover_x + uv_hover_w + m &&
+                      e->my >= uv_hover_y - m && e->my <= uv_hover_y + uv_hover_h + m;
+        if (!in_rect) {
+            uv_hover_id = 0;
+            rd_redraw(DL_VIEW);
+        }
     }
 }
 
