@@ -16,6 +16,7 @@ static int (*name_colour)(const uint8_t *self, const uint8_t *window, void *app,
 static int (*name_colour_on)(void);
 // UserVoiceShow's: icon name ("VoiceNormal", "MicrophoneSlash", "HeadphonesSlash") for someone in voice.
 static const char *(*name_voice_icon)(uint64_t id, int place);
+static void (*name_voice_attach)(uint8_t *wrap_div, uint64_t id);
 static struct cr_table *uv_marks_watch;
 
 #define NAME_ID 0x88   // DisplayName: its element id's number
@@ -361,11 +362,17 @@ static void *name_render_hook(void *out, uint8_t *self, void *window, void *cx) 
     }
     if (vicon != 0xffff) {
         static uint8_t icon[0x200] __attribute__((aligned(16)));
-        buf any;
+        buf any, wrap;
         memset(icon, 0, sizeof icon);
         memset(any, 0, sizeof any);
         make_icon(icon, vicon, 0xb5bac1ff, 2);
         CALL_OUT((icon_render_fn)at(ICON_RENDER), any, icon, style, cx);
+        if (name_voice_attach) {
+            CALL_OUT((div_new_fn)at(DIV_NEW), wrap, (void *)(base + B->div_location));
+            ((push_fn)at(CHILDREN_PUSH))(wrap + 0x40, any);
+            name_voice_attach(wrap, id);
+            CALL_OUT((into_any_fn)at(DIV_INTO_ANY), any, wrap);
+        }
         ((push_fn)at(CHILDREN_PUSH))(box + 0x40, any);
     }
     CALL_OUT((into_any_fn)at(DIV_INTO_ANY), out, box);

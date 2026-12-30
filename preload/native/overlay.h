@@ -10,7 +10,7 @@
 #define WYZCORD_OVERLAY_H
 
 #define OV_MAIN_SCOPE 0xff   // the others are popout windows
-#define OV_MAX_CBS 8
+#define OV_MAX_CBS 16
 
 // Phoenix's Vec<AnyElement> {cap, ptr, len}; an AnyElement is 32 bytes.
 struct ov_vec {

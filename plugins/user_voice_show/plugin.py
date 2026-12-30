@@ -24,6 +24,7 @@ watched = {}  # user id -> True: whose profile was opened
 MARKS = chat_rows.ChatFile("voice-marks")
 CHAT_MARKS = chat_rows.ChatFile("voice-chat-marks")
 AUTHORS = chat_rows.ChatFile("voice-authors")
+CARDS = chat_rows.ChatFile("voice-cards")
 EVERY = 0.25  # seconds between two writes: a big server has many voice events
 
 
@@ -55,42 +56,99 @@ SETTINGS = define_settings(
 )
 
 marks_lock = threading.Lock()
-marks = {"was": None, "was_chat": None, "at": 0.0, "timer": None}
+marks = {"was": None, "was_chat": None, "was_cards": None, "at": 0.0, "timer": None}
 
 
-def write_marks():
+def _clean(text):
+    return str(text or "").replace("\t", " ").replace("\n", " ").replace("\r", " ").replace("\x1f", " ").strip()
+
+
+def _avatar_url(uid):
+    s = str(uid)
+    u = known_user(s) or {}
+    av = u.get("avatar")
+    if av:
+        ext = "gif" if str(av).startswith("a_") else "webp"
+        return f"{CDN}/avatars/{s}/{av}.{ext}?size=64"
+    try:
+        idx = (int(s) >> 22) % 6
+    except ValueError:
+        idx = 0
+    return f"{CDN}/embed/avatars/{idx}.png"
+
+
+def _dm_maps():
+    by_user = {}
+    by_cid = {}
+    for ch in wyzcord_guilds.private_channels():
+        if not isinstance(ch, dict) or ch.get("type") != 1:
+            continue
+        recs = ch.get("recipients") or []
+        uid = str(recs[0].get("id")) if recs and isinstance(recs[0], dict) and recs[0].get("id") else None
+        cid = str(ch.get("id") or "")
+        if uid and cid:
+            by_user.setdefault(uid, []).append(cid)
+            by_cid[cid] = uid
+    return by_user, by_cid
+
+
+def write_marks(force=False):
     """Now, or once a write is allowed again."""
     with marks_lock:
-        wait = marks["at"] + EVERY - time.monotonic()
-        if wait > 0:
-            if marks["timer"] is None:
-                marks["timer"] = threading.Timer(wait, _late)
-                marks["timer"].daemon = True
-                marks["timer"].start()
-            return
+        if not force:
+            wait = marks["at"] + EVERY - time.monotonic()
+            if wait > 0:
+                if marks["timer"] is None:
+                    marks["timer"] = threading.Timer(wait, _late)
+                    marks["timer"].daemon = True
+                    marks["timer"].start()
+                return
         all_now = wyzcord_guilds.voice_marks()
+        dm_by_user, _ = _dm_maps()
         now = dict(all_now) if SETTINGS.store.memberList else {}
         if now:
-            for ch in wyzcord_guilds.private_channels():
-                if not isinstance(ch, dict) or ch.get("type") != 1:
-                    continue
-                recs = ch.get("recipients") or []
-                uid = str(recs[0].get("id")) if recs and isinstance(recs[0], dict) and recs[0].get("id") else None
-                cid = str(ch.get("id") or "")
-                if uid and cid and uid in now:
-                    now[cid] = now[uid]
+            for uid, cids in dm_by_user.items():
+                if uid in now:
+                    for cid in cids:
+                        now[cid] = now[uid]
         now_chat = all_now if SETTINGS.store.messages else {}
-        if now == marks["was"] and now_chat == marks["was_chat"]:
+
+        snap = wyzcord_guilds.voice_snapshot()
+        by_ch = {}
+        for uid, (_gid, cid) in snap.items():
+            by_ch.setdefault(cid, []).append(uid)
+        cards_now = {}
+        for uid, (gid, cid) in snap.items():
+            srv_icon = icon(gid) if gid else ""
+            srv_name = _clean((wyzcord_guilds.guild_name(gid) or "") if gid else "Direct Messages")
+            ch_name = _clean(wyzcord_guilds.channel_name(cid) or ("In a call" if gid is None else "Voice Channel"))
+            members = [uid] + [u for u in by_ch.get(cid, ()) if u != uid]
+            avatars = " ".join(_avatar_url(u) for u in members[:10])
+            overflow = max(0, len(members) - 10)
+            val = f"{srv_icon}\x1f{srv_name}\x1f{ch_name}\x1f{cid}\x1f{avatars}\x1f{overflow}"
+            cards_now[uid] = val
+            for dm_cid in dm_by_user.get(uid, ()):
+                cards_now[dm_cid] = val
+
+        same_marks = now == marks["was"] and now_chat == marks["was_chat"]
+        same_cards = cards_now == marks["was_cards"]
+        if same_marks and same_cards:
             return
-        marks.update(was=now, was_chat=now_chat, at=time.monotonic())
-        MARKS.clear()
-        for uid, kind in now.items():
-            MARKS.set(uid, kind)
-        MARKS.write()
-        CHAT_MARKS.clear()
-        for uid, kind in now_chat.items():
-            CHAT_MARKS.set(uid, kind)
-        CHAT_MARKS.write()
+        marks.update(was=now, was_chat=now_chat, was_cards=cards_now, at=time.monotonic())
+        if not same_marks:
+            MARKS.clear()
+            for uid, kind in now.items():
+                MARKS.set(uid, kind)
+            MARKS.write()
+            CHAT_MARKS.clear()
+            for uid, kind in now_chat.items():
+                CHAT_MARKS.set(uid, kind)
+            CHAT_MARKS.write()
+        if not same_cards:
+            CARDS.clear()
+            for key, val in cards_now.items():
+                CARDS.set(key, val)
+            CARDS.write()
 
 
 def _late():
@@ -100,8 +158,8 @@ def _late():
 
 
 VOICE_EVENTS = {
-    "READY", "READY_SUPPLEMENTAL", "GUILD_CREATE", "GUILD_DELETE", "VOICE_STATE_UPDATE", "PASSIVE_UPDATE_V1",
-    "PASSIVE_UPDATE_V2", "CALL_CREATE", "CALL_UPDATE", "CALL_DELETE",
+    "READY", "READY_SUPPLEMENTAL", "GUILD_CREATE", "GUILD_UPDATE", "GUILD_DELETE", "CHANNEL_UPDATE",
+    "VOICE_STATE_UPDATE", "PASSIVE_UPDATE_V1", "PASSIVE_UPDATE_V2", "CALL_CREATE", "CALL_UPDATE", "CALL_DELETE",
 }  # fmt: skip
 users = {}  # user id -> {"username", "global_name"}
 
@@ -171,9 +229,28 @@ def on_dispatch(event, data):
     return False
 
 
+def _fetch_hover(target):
+    _, dm_by_cid = _dm_maps()
+    uid = dm_by_cid.get(target, target)
+    place = wyzcord_guilds.voice_of(uid)
+    if not place:
+        return
+    gid, cid = place
+    if gid and not wyzcord_guilds.guild_name(gid):
+        wyzcord_guilds.guild_name(gid, ask=True)
+    if cid and not wyzcord_guilds.channel_name(cid):
+        wyzcord_guilds.channel_name(cid, ask=True)
+    write_marks(force=True)
+
+
 def on_command(args):
     if args == "marks":
         write_marks()
+    elif isinstance(args, str) and args.startswith("hover "):
+        target = args[6:].strip()
+        if target:
+            t = threading.Thread(target=_fetch_hover, args=(target,), daemon=True)
+            t.start()
 
 
 def menu_voice(uid, gid):

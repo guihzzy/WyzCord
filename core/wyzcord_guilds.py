@@ -487,6 +487,16 @@ def voice_of(uid):
         return voice.get(_id(uid))
 
 
+def voice_snapshot():
+    """{user id: (server id or None, channel id)} for users in visible voice channels or DM calls."""
+    with _lock:
+        return {
+            uid: (gid, cid)
+            for uid, (gid, cid) in voice.items()
+            if not (channels.get(cid) or {}).get("hidden")
+        }
+
+
 def voice_marks():
     """{user id: "on", "muted" or "deaf"}, in voice channels that you can open and DM calls."""
     with _lock:
