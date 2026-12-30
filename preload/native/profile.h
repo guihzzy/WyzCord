@@ -55,6 +55,8 @@ struct pf_plugin {
 static struct pf_plugin pf_plugins[PF_MAX];
 static size_t pf_n;
 static int pf_state;
+struct pf_item;
+static void *(*pf_voice_card)(size_t i, uint64_t user, const struct pf_item *it, uint32_t strong, uint32_t faint);
 
 // A file's lines: person<TAB>server or 0<TAB>look<TAB>shown at first or
 // 0<TAB>heading<TAB>item<TAB>...
@@ -254,6 +256,12 @@ static void *pf_section(size_t i, const struct pf_line *l, int buttons, void *st
     int open = pf_open_user == l->user && pf_open_plugin == i;
     size_t show = buttons && l->first && total > (size_t)l->first && !open ? (size_t)l->first : total;
 
+    if (l->look == 'r' && pf_voice_card && !strcmp(pf_plugins[i].name, "UserVoiceShow")) {
+        struct pf_item it;
+        pf_item(&it, l->items);
+        void *card = pf_voice_card(i, l->user, &it, strong, faint);
+        if (card) return card;
+    }
     void *list = l->look == 'r' ? GAP(COL(NEW()), ZOOMED(8)) : GAP(DO(ITEMS_CENTER, DO(FLEX_WRAP, ROW(NEW()))), ZOOMED(l->look == 'p' ? 4 : 8));
     const char *at_ = l->items;
     for (size_t k = 0; k < show && at_; k++) {

@@ -186,8 +186,97 @@ static void uvc_install(const struct native_build *b) {
         LOG("UserVoiceShow: in chat messages\n");
 }
 
+static void *uv_place_pic(const char *url, float sz, float px, float py) {
+    void *pic = view_picture(ui_str(url), sz, 1);
+    void *round = DO(FLEX_NONE, F(ROUNDED, DO(OVERFLOW_HIDDEN, pic), ZOOMED(sz / 2.0f)));
+    round = U(BORDER_COLOR, DO(BORDER_1, round), 0x222327ff);
+    uint8_t *s = cr_node_style ? cr_node_style(&round) : NULL;
+    if (s) {
+        s[CR_S_POSITION] = 1;
+        cr_put(s, CR_S_INSET + 0, 0, ZOOMED(py));
+        cr_put(s, CR_S_INSET + 24, 0, ZOOMED(px));
+    }
+    return round;
+}
+
+// Styled "Em voz" card for the full profile, matching Phoenix's native voice popout card.
+static void *uv_profile_card(size_t i, uint64_t user, const struct pf_item *it, uint32_t strong, uint32_t faint) {
+    void *card = GAP(COL(NEW()), ZOOMED(10));
+    card = ADD_FIXED(card, pf_text("Em voz", 32, PF_NAME_STYLE, strong));
+
+    // Left 56x56 rounded square with participant avatars collage (up to 3)
+    void *tile = DO(FLEX_NONE, DO(OVERFLOW_HIDDEN, F(ROUNDED, F(SIZE, U(BG, NEW(), 0x222327ff), ZOOMED(56)), ZOOMED(10))));
+    tile = U(BORDER_COLOR, DO(BORDER_1, tile), 0x2e3036ff);
+    char urls[3][224];
+    int nav = 0;
+    struct uv_card vc;
+    if (uv_cards && uv_parse_card(cr_get(uv_cards, user), &vc) && vc.avatars[0]) {
+        const char *p = vc.avatars;
+        while (*p && nav < 3) {
+            while (*p == ' ') p++;
+            if (!*p) break;
+            const char *q = p;
+            while (*q && *q != ' ') q++;
+            size_t len = (size_t)(q - p);
+            if (len > 0 && len < sizeof urls[0]) {
+                memcpy(urls[nav], p, len);
+                urls[nav][len] = 0;
+                nav++;
+            }
+            p = q;
+        }
+    }
+    if (nav == 1) {
+        tile = ADD_FIXED(tile, uv_place_pic(urls[0], 34, 11, 11));
+    } else if (nav == 2) {
+        tile = ADD_FIXED(tile, uv_place_pic(urls[0], 26, 6, 6));
+        tile = ADD_FIXED(tile, uv_place_pic(urls[1], 26, 24, 24));
+    } else if (nav >= 3) {
+        tile = ADD_FIXED(tile, uv_place_pic(urls[0], 22, 8, 4));
+        tile = ADD_FIXED(tile, uv_place_pic(urls[1], 22, 29, 16));
+        tile = ADD_FIXED(tile, uv_place_pic(urls[2], 22, 5, 29));
+    } else if (it->image[0]) {
+        tile = ADD_FIXED(tile, uv_place_pic(it->image, 36, 10, 10));
+    }
+
+    // Right info: [Speaker icon] Channel name / "em Server"
+    void *ch_row = GAP(DO(ITEMS_CENTER, ROW(NEW())), ZOOMED(5));
+    if (fits(B, SVG_NEW_STR) && fits(B, SVG_CHILD))
+        ch_row = ADD_FIXED(ch_row, cr_icon("icons/VoiceNormal.svg", strong));
+    ch_row = ADD(ch_row, DO(OVERFLOW_HIDDEN, pf_text(it->text, 48, PF_NAME_STYLE, strong)));
+    void *words = GAP(COL(NEW()), ZOOMED(2));
+    words = ADD(words, ch_row);
+    if (it->sub[0]) {
+        char sub[160];
+        if (!strcmp(it->sub, "Direct Messages")) snprintf(sub, sizeof sub, "Mensagens Diretas");
+        else snprintf(sub, sizeof sub, "em %s", it->sub);
+        words = ADD(words, pf_text(sub, 60, PF_TEXT_STYLE, faint));
+    }
+    void *mid = GAP(DO(ITEMS_CENTER, ROW(NEW())), ZOOMED(12));
+    mid = ADD_FIXED(mid, tile);
+    mid = ADD(mid, DO(OVERFLOW_HIDDEN, DO(FLEX_1, words)));
+    card = ADD(card, mid);
+
+    // Bottom full-width button to open the voice channel without joining
+    if (it->command[0] && (strncmp(it->command, "channel ", 8) || pc_opens_channels())) {
+        void *btn = DO(ITEMS_CENTER, ROW(NEW()));
+        btn = ADD(btn, DO(FLEX_1, NEW()));
+        btn = ADD_FIXED(btn, pf_text("Ir para o canal de voz", 40, PF_NAME_STYLE, strong));
+        btn = ADD(btn, DO(FLEX_1, NEW()));
+        btn = F(PAD, F(ROUNDED, U(BG, btn, 0x242529ff), ZOOMED(8)), ZOOMED(9));
+        btn = pf_clickable(btn, i, 0);
+        card = ADD(card, btn);
+    }
+
+    card = F(PAD, card, ZOOMED(12));
+    card = U(BG, card, 0x161618ff);
+    card = F(ROUNDED, card, ZOOMED(12));
+    return U(BORDER_COLOR, DO(BORDER_1, card), 0x28292eff);
+}
+
 static void uvs_install(const struct native_build *b) {
-    if (pf_add(b, "UserVoiceShow", "native-profile-voice.txt", PF_SMALL | PF_FULL, 0))
+    pf_voice_card = uv_profile_card;
+    if (pf_add(b, "UserVoiceShow", "native-profile-voice.txt", PF_FULL, 0))
         fprintf(stderr, "[wyzcord] UserVoiceShow: couldn't get into the profile\n");
 }
 

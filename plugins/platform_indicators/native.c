@@ -184,6 +184,21 @@ static int name_place(const uint8_t *self) {
     }
     return PLACE_LIST;
 }
+static int name_is_voice_participant(const uint8_t *self) {
+    if (self[NAME_ID_KIND] != 5) return 0;
+    const uint8_t *s = self + NAME_ID_TEXT;
+    const char *text;
+    size_t n;
+    if (*s < 0x18) text = (const char *)s + 1, n = *s;
+    else if (*s == 0x18) text = *(const char *const *)(s + 8), n = *(const size_t *)(s + 0x10);
+    else if (*s == 0x19) text = *(const char *const *)(s + 8) + 16, n = *(const size_t *)(s + 0x10);
+    else return 0;
+    if (!text) return 0;
+    if (n >= 6 && !memcmp(text, "voice-", 6)) return 1;
+    if (n == 7 && !memcmp(text, "vu-name", 7)) return 1;
+    if (n == 22 && !memcmp(text, "participants-list-name", 22)) return 1;
+    return 0;
+}
 static int place_on(int place) {
     static uint64_t cache = UINT64_MAX;   // the state's number, then a bit per switch: one word, as any thread asks
     unsigned gen = state_gen();
@@ -329,6 +344,7 @@ static void *name_render_hook(void *out, uint8_t *self, void *window, void *cx) 
     friend_rows_sync(platforms_on() && place_on(PLACE_LIST));
     uint64_t id = *(uint64_t *)(self + NAME_ID);   // read these now: render takes self
     int place = name_place(self);
+    int is_vp = name_is_voice_participant(self);
     if (place == PLACE_LIST) names_watch(cx);   // the UI thread; chat may be drawn on another one
     keep_plain_still(self);
     float hsla[4];
@@ -339,7 +355,7 @@ static void *name_render_hook(void *out, uint8_t *self, void *window, void *cx) 
     struct devices d = show_pi ? devices_for(id) : (struct devices){0};
     int icons = 0;
     for (int k = 0; k < NDEVICES; k++) icons += d.rgba[k] != 0;
-    const char *vname = name_voice_icon ? name_voice_icon(id, place) : NULL;
+    const char *vname = (name_voice_icon && !is_vp) ? name_voice_icon(id, place) : NULL;
     uint16_t vicon = vname ? icon_named(vname, 0xffff) : 0xffff;
     if (!icons && vicon == 0xffff) return r;
     uint8_t *style = theme_style(cx);
