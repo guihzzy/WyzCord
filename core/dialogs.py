@@ -12,14 +12,27 @@ from files import write_atomic
 
 FILE = "native-dialog.txt"
 CONTROL = re.compile(r"[\x00-\x1f\x7f]+")
-MAX_FIELDS, MAX_BUTTONS, MAX_ROWS, ROW_CHARS = 24, 4, 25, 1000  # as in dialog.h
+MAX_FIELDS, MAX_BUTTONS, MAX_ROWS, ROW_CHARS = 24, 4, 80, 1000  # as in dialog.h
 
 
 def _line(*parts):
     return "\t".join(CONTROL.sub(" ", str(p or "")) for p in parts) + "\n"
 
 
-def show(plugin, title, text="", icon="", picture="", height=100, fields=(), buttons=(), rows=(), place="", once=False):
+def show(
+    plugin,
+    title,
+    text="",
+    icon="",
+    picture="",
+    height=100,
+    fields=(),
+    buttons=(),
+    rows=(),
+    place="",
+    once=False,
+    pid=None,
+):
     """Open a dialog. False if no running Phoenix can: then answer in another way.
     icon, picture: addresses of a small picture beside the title and of a big one below it.
     height: the big one's, in % of its width.
@@ -27,10 +40,12 @@ def show(plugin, title, text="", icon="", picture="", height=100, fields=(), but
     rows: (picture, name, second text, text, command, label of its button), a list that scrolls if it has to;
     nothing after the text for no button. Instead of picture and fields. place: the list stays where it's
     scrolled to when the next dialog has the same one.
-    once: a question, so any button closes it. One without a command does nothing else."""
+    once: a question, so any button closes it. One without a command does nothing else.
+    pid: if set, only the Discord process with this OS PID displays the dialog."""
     if not wyzcord_native.plugin_active("dialog"):
         return False
     lines = [_line("dialog", time.time_ns(), plugin), _line("title", title, text)]
+    lines += [_line("pid", int(pid))] if pid else []
     lines += [_line("once", 1)] if once else []
     lines += [_line("icon", icon)] if icon else []
     lines += [_line("picture", picture, height)] if picture else []

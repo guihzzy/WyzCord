@@ -89,6 +89,7 @@
 #include "../../plugins/user_voice_show/native.c"
 #include "../../plugins/vc_double_click/native.c"
 #include "../../plugins/view_icons/native.c"
+#include "../../plugins/voice_channel_log/native.c"
 #include "../../plugins/voice_messages/native.c"
 #include "../../plugins/volume_booster/native.c"
 #include "../../plugins/whos_watching/native.c"

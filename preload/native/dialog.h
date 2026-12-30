@@ -32,10 +32,10 @@ enum {
 #define DL_CLOSE 63
 #define DL_BESIDE 62
 #define DL_ROWS 0x100
-#define DL_MAX_PLUGINS 12
+#define DL_MAX_PLUGINS 16
 #define DL_MAX_FIELDS 24
 #define DL_MAX_BUTTONS 4
-#define DL_MAX_ROWS 25
+#define DL_MAX_ROWS 80
 #define DL_ROW_CHARS 1000
 #define DL_WIDTH 480
 #define DL_ROWS_WIDTH 540
@@ -63,6 +63,7 @@ struct dl_data {
     const char *serial, *plugin, *title, *sub, *icon, *picture;
     int height;
     int once;     // a question: any button closes it
+    int pid;      // 0 = any Discord; non-zero = only this OS PID
     size_t nfields, nbuttons, nrows;
     const char *place;   // the rows keep their scroll position while this stays the same
     struct dl_row {
@@ -99,6 +100,7 @@ static struct nf_data *dl_parse(FILE *f, const struct nf_data *was) {
         const char *first = keep(a), *second = b ? keep(b) : "";
         if (!strcmp(line, "dialog")) d->serial = first, d->plugin = second;
         else if (!strcmp(line, "title")) d->title = first, d->sub = second;
+        else if (!strcmp(line, "pid")) d->pid = atoi(first);
         else if (!strcmp(line, "icon")) d->icon = first;
         else if (!strcmp(line, "once")) d->once = 1;
         else if (!strcmp(line, "picture")) d->picture = first, d->height = atoi(second);
@@ -131,14 +133,17 @@ static void dl_close(void) {
     rd_redraw(DL_VIEW);
 }
 
+static void vcl_toast_poll(void);
+
 static void dl_tick(void) {
+    vcl_toast_poll();
     nf_enter();
     const struct dl_data *d = (const struct dl_data *)nf_get(&dl_file);
     if (d && d->serial != dl_seen) {
         int known = 0;
         for (size_t i = 0; i < dl_n; i++) known |= !strcmp(dl_plugins[i], d->plugin);
         dl_seen = d->serial;
-        if (known && native_on(d->plugin)) {
+        if (known && native_on(d->plugin) && (!d->pid || d->pid == (int)getpid())) {
             dl_now = *d;
             dl_open = 1;
             LOG("dialog: %s\n", d->plugin);
@@ -535,6 +540,181 @@ static void ub_draw(struct ov_vec *v, void *style) {
     dl_vec_push(v, any);
 }
 
+// Floating VoiceChannelLog toast notifications (PID-scoped, Equicord-2 style)
+#define VCL_MAX_TOASTS 5
+#define VCL_TOAST_MS 5000
+#define VCL_MSG_BASE 50   // DL_MSG + 50..54
+
+struct vcl_toast {
+    uint64_t seq;
+    long long expires;
+    uint32_t color;
+    char pos[16];
+    char status[48];
+    char user[64];
+    char body[160];
+    char avatar[224];
+    char time_lbl[16];
+};
+
+static char vcl_toast_path[512];
+static long long vcl_toast_polled;
+static uint64_t vcl_last_seq;
+static struct vcl_toast vcl_toasts[VCL_MAX_TOASTS];
+static int vcl_ntoasts;
+
+static uint32_t vcl_parse_hex(const char *s) {
+    if (!s) return 0x22c55eff;
+    if (*s == '#') s++;
+    unsigned long long v = strtoull(s, NULL, 16);
+    if (strlen(s) <= 6) return (uint32_t)((v << 8) | 0xff);
+    return (uint32_t)v;
+}
+
+static void vcl_toast_prune(long long now) {
+    int out = 0;
+    for (int i = 0; i < vcl_ntoasts; i++) {
+        if (vcl_toasts[i].expires > now) {
+            if (out != i) vcl_toasts[out] = vcl_toasts[i];
+            out++;
+        }
+    }
+    if (out != vcl_ntoasts) {
+        vcl_ntoasts = out;
+        rd_redraw(DL_VIEW);
+    }
+}
+
+static void vcl_toast_poll(void) {
+    long long now = wyzcord_now_ms();
+    vcl_toast_prune(now);
+    if (now - vcl_toast_polled < 350) return;
+    vcl_toast_polled = now;
+    if (!native_on("VoiceChannelLog")) {
+        if (vcl_ntoasts) {
+            vcl_ntoasts = 0;
+            rd_redraw(DL_VIEW);
+        }
+        return;
+    }
+    if (!vcl_toast_path[0]) path_of(vcl_toast_path, sizeof vcl_toast_path, "native-voice-log-toasts.txt");
+    FILE *f = fopen(vcl_toast_path, "r");
+    if (!f) return;
+    int my_pid = (int)getpid();
+    int added = 0;
+    char line[768];
+    while (fgets(line, sizeof line, f)) {
+        size_t n = strlen(line);
+        while (n && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = 0;
+        if (!n) continue;
+        char *part[9], *p = line;
+        for (int i = 0; i < 9; i++) {
+            part[i] = p ? p : "";
+            if (p && (p = strchr(p, '\t'))) *p++ = 0;
+        }
+        uint64_t seq = (uint64_t)strtoull(part[0], NULL, 10);
+        int pid = atoi(part[1]);
+        if (seq <= vcl_last_seq) continue;
+        vcl_last_seq = seq;
+        if (pid && pid != my_pid) continue;
+        if (vcl_ntoasts >= VCL_MAX_TOASTS) {
+            memmove(&vcl_toasts[0], &vcl_toasts[1], (VCL_MAX_TOASTS - 1) * sizeof vcl_toasts[0]);
+            vcl_ntoasts = VCL_MAX_TOASTS - 1;
+        }
+        struct vcl_toast *t = &vcl_toasts[vcl_ntoasts++];
+        memset(t, 0, sizeof *t);
+        t->seq = seq;
+        t->expires = now + VCL_TOAST_MS;
+        t->color = vcl_parse_hex(part[3]);
+        snprintf(t->pos, sizeof t->pos, "%s", part[2][0] ? part[2] : "top-right");
+        snprintf(t->status, sizeof t->status, "%s", part[4]);
+        snprintf(t->user, sizeof t->user, "%s", part[5]);
+        snprintf(t->body, sizeof t->body, "%s", part[6]);
+        snprintf(t->avatar, sizeof t->avatar, "%s", part[7]);
+        snprintf(t->time_lbl, sizeof t->time_lbl, "%s", part[8][0] ? part[8] : "agora");
+        added = 1;
+    }
+    fclose(f);
+    if (added) rd_redraw(DL_VIEW);
+}
+
+static void vcl_toast_clicked(uint32_t action) {
+    uint32_t idx = action - DL_MSG - VCL_MSG_BASE;
+    if ((int)idx >= 0 && (int)idx < vcl_ntoasts) {
+        memmove(&vcl_toasts[idx], &vcl_toasts[idx + 1], (size_t)(vcl_ntoasts - 1 - (int)idx) * sizeof vcl_toasts[0]);
+        vcl_ntoasts--;
+        rd_redraw(DL_VIEW);
+    }
+}
+
+static void vcl_toast_draw(struct ov_vec *v, void *style) {
+    if (!vcl_ntoasts) return;
+    const char *pos = vcl_toasts[vcl_ntoasts - 1].pos;
+    int is_bottom = !strncmp(pos, "bottom", 6);
+    int is_left = !strcmp(pos, "top-left") || !strcmp(pos, "bottom-left");
+
+    buf holder, any;
+    uint8_t *s = dl_div(holder);
+    if (!s) return;
+    s[DL_S_POSITION] = 1;
+    if (is_bottom) cr_put(s, DL_S_INSET + 16, 0, ZOOMED(18));
+    else cr_put(s, DL_S_INSET + 0, 0, ZOOMED(44));
+    if (is_left) cr_put(s, DL_S_INSET + 24, 0, ZOOMED(18));
+    else cr_put(s, DL_S_INSET + 8, 0, ZOOMED(18));
+
+    void *stack = GAP(COL(NEW()), ZOOMED(8));
+    for (int i = 0; i < vcl_ntoasts; i++) {
+        const struct vcl_toast *t = &vcl_toasts[i];
+        void *accent = F(ROUNDED, U(BG, F(SIZE, NEW(), ZOOMED(4)), t->color), ZOOMED(2));
+        uint8_t *as = cr_node_style(&accent);
+        cr_put(as, DL_S_SIZE + 0, 0, ZOOMED(4));
+        cr_put(as, DL_S_SIZE + 8, 0, ZOOMED(52));
+
+        void *hdr = GAP(DO(ITEMS_CENTER, ROW(NEW())), ZOOMED(6));
+        hdr = ADD_FIXED(hdr, view_styled("LOGS DE VOZ", 15, 0x949ba4ff));
+        uint32_t pill_bg = (t->color & 0xffffff00) | 0x2a;
+        void *badge = F(ROUNDED, U(BG, F(PAD, view_styled(ui_str(t->status), 15, t->color), ZOOMED(3)), pill_bg), ZOOMED(4));
+        hdr = ADD_FIXED(hdr, badge);
+        hdr = ADD(hdr, DO(FLEX_1, NEW()));
+        hdr = ADD_FIXED(hdr, view_styled(ui_str(t->time_lbl), 15, 0x72767dff));
+
+        void *texts = GAP(COL(NEW()), ZOOMED(2));
+        texts = ADD(texts, view_styled(ui_str(t->user), 3, 0xf2f3f5ff));
+        texts = ADD(texts, view_styled(ui_str(t->body), 15, 0xb5bac1ff));
+
+        void *body = GAP(DO(ITEMS_CENTER, ROW(NEW())), ZOOMED(10));
+        if (t->avatar[0]) {
+            void *pic = view_picture(ui_str(t->avatar), 34, 1);
+            void *av = DO(FLEX_NONE, F(ROUNDED, DO(OVERFLOW_HIDDEN, pic), ZOOMED(17)));
+            body = ADD_FIXED(body, av);
+        }
+        body = ADD(body, DO(FLEX_1, texts));
+
+        void *right = GAP(COL(NEW()), ZOOMED(4));
+        right = ADD(right, hdr);
+        right = ADD(right, body);
+
+        void *inner = GAP(DO(ITEMS_CENTER, ROW(NEW())), ZOOMED(10));
+        inner = ADD_FIXED(inner, accent);
+        inner = ADD(inner, DO(FLEX_1, right));
+
+        char id[32];
+        snprintf(id, sizeof id, "wyzcord-vcl-t%d", i);
+        void *xbtn = dl_button_sized(SMALL, (uint32_t)(VCL_MSG_BASE + i), ui_str(id), "", BARE, icon_named("XSmall", 0xffff), style);
+        inner = ADD_FIXED(inner, xbtn);
+
+        void *card = F(ROUNDED, U(BG, F(PAD, inner, ZOOMED(10)), 0x111214f5), ZOOMED(10));
+        U(BORDER_COLOR, DO(BORDER_1, card), 0xffffff1a);
+        uint8_t *cs = cr_node_style(&card);
+        cr_put(cs, DL_S_SIZE + 0, 0, ZOOMED(320));
+        stack = ADD_FIXED(stack, card);
+    }
+
+    if (dl_push(holder, "wyzcord-vcl-toasts", stack, vcl_toast_clicked)) return;
+    CALL_OUT((into_any_fn)at(DIV_INTO_ANY), any, holder);
+    dl_vec_push(v, any);
+}
+
 static void dl_list(struct ov_vec *v, void *window, void **cx) {
     static int started;
     if (!cx) return;
@@ -549,7 +729,9 @@ static void dl_list(struct ov_vec *v, void *window, void **cx) {
         started = 1;
     }
     ub_poll();
+    vcl_toast_poll();
     if (ub_visible && !dl_open && !dl_own && dl_can_draw()) ub_draw(v, theme_style(cx[0]));
+    if (vcl_ntoasts && !dl_own && dl_can_draw()) vcl_toast_draw(v, theme_style(cx[0]));
     if (dl_open && !dl_own && dl_can_draw()) dl_draw(v, window, cx);
 }
 
