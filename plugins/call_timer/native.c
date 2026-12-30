@@ -47,6 +47,33 @@ static void ct_install(const struct native_build *b) {
     else LOG("CallTimer: in the user panel\n");
 }
 
+#if NATIVE_WINDOWS
+enum { CTV_VOICE_VEC, CTV_NFN };
+static const struct native_build CTV_BUILDS[] = {
+    {"2.0.101989",
+     .fn = {
+        [CTV_VOICE_VEC] = {0x11cf49e7, 0x40, 0x77800974f4894ad2},
+     },
+     .start = {
+        [CTV_VOICE_VEC] = START(0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0x08, 0x02, 0x00, 0x00),
+     }},
+    {"2.0.102170",
+     .fn = {
+        [CTV_VOICE_VEC] = {0x11cfa297, 0x40, 0x77800974f4894ad2},
+     },
+     .start = {
+        [CTV_VOICE_VEC] = START(0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0x08, 0x02, 0x00, 0x00),
+     }},
+    {0},
+};
+static void ctv_install(const struct native_build *b) { panel_voice_hook(b, CTV_VOICE_VEC); }
+#endif
+
 NATIVE_PLUGIN(call_timer, "CallTimer", CT_BUILDS, CT_NFN, CT_NDATA, ct_install);
 #undef NATIVE_PLUGINS
 #define NATIVE_PLUGINS (&call_timer)
+#if NATIVE_WINDOWS
+NATIVE_PLUGIN(call_timer_voice_pos, "CallTimer", CTV_BUILDS, CTV_NFN, 0, ctv_install);
+#undef NATIVE_PLUGINS
+#define NATIVE_PLUGINS (&call_timer_voice_pos)
+#endif

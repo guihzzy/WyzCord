@@ -99,8 +99,12 @@ typedef void *(*pn_account_fn)(void *state, void *style, void *args);
 typedef void *(*pn_dispatch_fn)(void *a, void *b, void *handler, void **msg);
 typedef void *(*pn_pair_fn)(uint32_t which, void *state, void *style, void *menu);
 typedef void *(*pn_tip_fn)(void *node, void *text, uint32_t side, uintptr_t a, uint32_t b);
+typedef void *(*pn_voice_fn)(void *node, void *vec);
 static pn_pair_fn pn_orig_pair;
 static pn_tip_fn pn_tip;
+static pn_voice_fn pn_orig_voice;
+static int pn_want_voice;
+static void *pn_last_style;
 static pn_node0_fn pn_new;
 static pn_node1_fn pn_flex, pn_col;
 static pn_node2_fn pn_add;
@@ -234,11 +238,38 @@ static void *pn_beside_row(void *style) {
     return cr_add(cr_add(row, button), words);
 }
 
+static int pn_is_voice_row(const char *name) {
+    return name && (!strcmp(name, "CallTimer") || !strcmp(name, "WhosWatching"));
+}
+
+static void *pn_voice_hook(void *node, void *vec) {
+    if (pn_want_voice && node) {
+        pn_want_voice = 0;
+        void *col = NULL;
+        for (size_t i = 0; i < pn_nrows; i++) {
+            if (!pn_is_voice_row(pn_rows[i].name)) continue;
+            pn_fill(i, &pn_shown[i]);
+            if (!pn_shown[i].text[0]) continue;
+            if (!col) col = pn_gap(pn_col(pn_flex(pn_new())), 4);
+            void *own = pn_shown[i].draw ? pn_shown[i].draw(i, &pn_shown[i], pn_last_style) : NULL;
+            col = cr_add(col, own ? own : pn_row_node(i, &pn_shown[i], pn_last_style));
+        }
+        if (col) {
+            if (fits(B, PAD)) col = F(PAD, col, ZOOMED(4));
+            node = cr_add(node, col);
+        }
+    }
+    return pn_orig_voice(node, vec);
+}
+
 static void *pn_account_hook(void *state, void *style, void *args) {
     void *account = pn_orig_account(state, style, args);
     if (!account) return account;
+    pn_last_style = style;
+    pn_want_voice = pn_orig_voice != NULL;
     void *col = NULL;
     for (size_t i = 0; i < pn_nrows; i++) {
+        if (pn_orig_voice && pn_is_voice_row(pn_rows[i].name)) continue;
         pn_fill(i, &pn_shown[i]);
         if (!pn_shown[i].text[0]) continue;
         if (!col) col = pn_gap(pn_col(pn_flex(pn_new())), 4);
@@ -380,6 +411,13 @@ static int panel_beside(const struct native_build *b, int i_pair, int i_tip, con
     pn_beside.name = name, pn_beside.fill = fill, pn_beside.click = click;
     pn_orig_pair = (pn_pair_fn)native_hook(b, i_pair, (void *)pn_pair_hook);
     return pn_orig_pair ? 0 : -1;
+}
+
+static int panel_voice_hook(const struct native_build *b, int i_voice) {
+    if (pn_orig_voice || !b || !b->fn[i_voice].addr) return -1;
+    pn_orig_voice = (pn_voice_fn)native_hook(b, i_voice, (void *)pn_voice_hook);
+    if (pn_orig_voice) LOG("panel: voice rows placed above Voz conectada\n");
+    return pn_orig_voice ? 0 : -1;
 }
 
 #endif
