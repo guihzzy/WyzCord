@@ -26,8 +26,8 @@ API = f"https://api.github.com/repos/{REPO}/releases/latest"  # never a pre-rele
 API_ALL = f"https://api.github.com/repos/{REPO}/releases?per_page=30"
 API_COMMIT = f"https://api.github.com/repos/{REPO}/commits/main"
 ZIP_MAIN = f"https://github.com/{REPO}/archive/refs/heads/main.zip"
-CHECK_EVERY = 30 * 60
-SOON = 300  # seconds between two checks nobody asked for
+CHECK_EVERY = 3 * 60
+SOON = 60  # seconds between two checks nobody asked for
 
 FROZEN = getattr(sys, "frozen", False)
 # on Windows the proxy runs from the install folder's proxy\ subfolder
@@ -525,15 +525,34 @@ def current_commit():
     return ""
 
 
+_commit_etag = None
+_commit_cached = None
+
+
 def latest_commit():
-    """(full_sha, short_sha, commit_message)"""
-    with _get(API_COMMIT) as r:
-        data = json.loads(r.read())
+    """(full_sha, short_sha, commit_message) using ETag so 304s don't burn GitHub rate limit."""
+    global _commit_etag, _commit_cached
+    headers = {"User-Agent": "wyzcord-updater", "Accept": "application/vnd.github+json"}
+    if _commit_etag and _commit_cached:
+        headers["If-None-Match"] = _commit_etag
+    req = urllib.request.Request(API_COMMIT, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            etag = r.headers.get("ETag")
+            data = json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        if e.code == 304 and _commit_cached:
+            return _commit_cached
+        raise
     sha = str(data.get("sha", "")).strip()
     msg = str(data.get("commit", {}).get("message", "")).splitlines()[0].strip() if data.get("commit") else ""
     if not sha:
         raise ValueError("no commit sha returned by GitHub")
-    return sha, sha[:7], msg or "Nova atualização disponível"
+    result = (sha, sha[:7], msg or "Nova atualização disponível")
+    if etag:
+        _commit_etag = etag
+        _commit_cached = result
+    return result
 
 
 def apply_commit_zip(full_sha, short_sha):
