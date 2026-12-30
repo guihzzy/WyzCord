@@ -90,12 +90,24 @@ def restart_discord():
     """A separate process does it, because this proxy is stopped too."""
     root = updater.ROOT
     if os.name == "nt":
+        env = dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT="1")
+        flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
         finish = updater.UPDATE_DIR / "finish-update.ps1"
         if finish.is_file():
+            ps = os.path.join(
+                os.environ.get("SystemRoot", r"C:\Windows"),
+                "System32",
+                "WindowsPowerShell",
+                "v1.0",
+                "powershell.exe",
+            )
+            if not os.path.isfile(ps):
+                ps = "powershell.exe"
             subprocess.Popen(
                 [
-                    "powershell.exe",
+                    ps,
                     "-NoProfile",
+                    "-NonInteractive",
                     "-WindowStyle",
                     "Hidden",
                     "-ExecutionPolicy",
@@ -103,18 +115,24 @@ def restart_discord():
                     "-File",
                     str(finish),
                 ],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
                 close_fds=True,
-                creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NO_WINDOW,
+                env=env,
+                creationflags=flags,
             )
             return
         exe = root / "wyzcord.exe"
         # a fresh PyInstaller environment for it (see windows/wyzcord.py)
-        env = dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT="1")
         subprocess.Popen(
             [str(exe), "restart"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
             close_fds=True,
             env=env,
-            creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NO_WINDOW,
+            creationflags=flags,
         )
     else:
         subprocess.Popen(

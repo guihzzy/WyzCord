@@ -644,8 +644,8 @@ def _stage_windows_binaries(tmp_path):
                 "foreach ($k in $map.Keys) {\n"
                 "    if (Get-Process -Name $k) { $channels += $map[$k] }\n"
                 "}\n"
-                'foreach ($p in "DiscordDevelopment","Discord","DiscordCanary","DiscordPTB","wyzcord-proxy","wyzcord") {\n'
-                "    Get-Process -Name $p | Stop-Process -Force\n"
+                'foreach ($p in "DiscordDevelopment.exe","Discord.exe","DiscordCanary.exe","DiscordPTB.exe","wyzcord-proxy.exe","wyzcord.exe") {\n'
+                "    taskkill /F /T /IM $p | Out-Null\n"
                 "}\n"
                 "Start-Sleep -Milliseconds 1500\n"
                 f"$staged = '{s_dir}'\n"
@@ -668,7 +668,7 @@ def _stage_windows_binaries(tmp_path):
                 "} else {\n"
                 "    foreach ($ch in $channels) {\n"
                 '        Start-Process -FilePath (Join-Path $root "wyzcord.exe") -ArgumentList "--discord", $ch\n'
-                "        Start-Sleep -Milliseconds 1200\n"
+                "        Start-Sleep -Milliseconds 1500\n"
                 "    }\n"
                 "}\n"
                 "Remove-Item -Force $MyInvocation.MyCommand.Path\n"
