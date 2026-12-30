@@ -333,7 +333,7 @@ static void *dl_row(const struct dl_row *r, size_t i, void *style) {
 }
 
 static void *vcl_modal_row(const struct dl_row *r, void *style) {
-    uint32_t strong = dl_ink(style, 1), faint = dl_ink(style, 0);
+    uint32_t strong = *(uint32_t *)((uint8_t *)style + STYLE_TITLE), faint = (strong & ~0xffu) | 0xb0;
     if (!strcmp(r->name, "__EMPTY__")) {
         void *box = DO(ITEMS_CENTER, DO(JUSTIFY_CENTER, ROW(NEW())));
         uint8_t *bs = cr_node_style(&box);
