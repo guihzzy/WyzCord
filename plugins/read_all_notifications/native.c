@@ -1,37 +1,37 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// A button under Home in the server list (rail.h). It only tells plugin.py about the click, which
-// asks first. plugin.py writes native-read-all.txt: @text<TAB>"Read All", or "Sure?" while its
-// question is open
+// A server-style squircle button with a checkmark icon under Home in the server list (rail.h).
+// Clicking once marks all notifications as read and locks the button for 20 seconds.
 
 #include "../../preload/native/panel.h"
 #include "../../preload/native/rail.h"
 #include "native.addr.h"
 
 #define RAN_NAME "ReadAllNotifications"
-#define RAN_TEXT 13
-#define RAN_HEIGHT 24
-#define RAN_GAP 6   // above and below
+#define RAN_SIZE 40
+#define RAN_RADIUS 12
+#define RAN_GAP 4
+#define RAN_COOLDOWN_MS 20000
 
 static struct cr_table *ran_file;
-static char ran_shown[32];
+static long long ran_lock_until;
 
-static const char *ran_text(void) {
-    const char *text = cr_opt(ran_file, "text");
-    return text && *text && strlen(text) < sizeof ran_shown ? text : "Read All";
+static int ran_locked(void) {
+    if (wyzcord_now_ms() < ran_lock_until) return 1;
+    const char *v = cr_opt(ran_file, "locked");
+    return v && *v == '1';
 }
 
 static float ran_measure(uint64_t *stamp) {
     cr_reload(ran_file);
     if (!native_on(RAN_NAME)) return 0;
-    for (const char *p = ran_text(); *p; p++) *stamp = (*stamp ^ (uint8_t)*p) * 0x100000001b3ull;
-    return RAN_GAP + RAN_HEIGHT + RAN_GAP;
+    *stamp = (*stamp ^ (uint64_t)(ran_locked() ? 0x5a : 0xa5)) * 0x100000001b3ull;
+    return RAN_GAP + RAN_SIZE + RAN_GAP;
 }
 
-// The click carries the text it was made on, so "Read All" never answers the question.
 static void ran_click(void) {
-    char command[48];
-    snprintf(command, sizeof command, "click %s", ran_shown);
-    panel_request(RAN_NAME, command);
+    if (ran_locked()) return;
+    ran_lock_until = wyzcord_now_ms() + RAN_COOLDOWN_MS;
+    panel_request(RAN_NAME, "click");
 }
 
 static int ran_build(void *any, void **cx) {
@@ -39,18 +39,24 @@ static int ran_build(void *any, void **cx) {
     bx_box line, button;
     uint8_t *l = bx_row(line, 0), *s = l ? bx_row(button, 0) : NULL;
     if (!s) return 0;
-    snprintf(ran_shown, sizeof ran_shown, "%s", ran_text());
+    int locked = ran_locked();
     l[BX_JUSTIFY] = 4;
     bx_side(l, BX_PADDING, BX_TOP, RAN_GAP);
     bx_side(l, BX_PADDING, BX_BOTTOM, RAN_GAP);
     s[BX_JUSTIFY] = 4;
-    bx_len(s, BX_SIZE + 8, RAN_HEIGHT);
-    bx_side(s, BX_PADDING, BX_LEFT, 6);
-    bx_side(s, BX_PADDING, BX_RIGHT, 6);
-    bx_sides(s, BX_RADIUS, 6);
-    bx_fill(s, bx_colour(cx, "background-mod-normal", 0x97979f1f));
-    bx_text(button, ran_shown, RAN_TEXT, bx_colour(cx, "text-default", 0xdbdee1ff));
-    bx_click(button, "wyzcord-read-all", ran_click);
+    s[BX_ALIGN] = 4;
+    bx_len(s, BX_SIZE, RAN_SIZE);
+    bx_len(s, BX_SIZE + 8, RAN_SIZE);
+    bx_sides(s, BX_RADIUS, RAN_RADIUS);
+    if (locked) {
+        bx_fill(s, 0x1b1b1f88);
+        bx_border(s, 1, 0xffffff14);
+        bx_icon(button, "CheckmarkLarge", 0x6d6f7877, 5, cx);
+    } else {
+        bx_fill(s, bx_colour(cx, "background-surface-high", 0x26262bff));
+        bx_icon(button, "CheckmarkLarge", bx_colour(cx, "text-default", 0xdbdee1ff), 5, cx);
+        bx_click(button, "wyzcord-read-all", ran_click);
+    }
     bx_add(line, button);
     bx_done(line, any);
     return 1;

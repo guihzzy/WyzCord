@@ -35,10 +35,8 @@ PARTLY_NATIVE = True
 HOW = None
 RESTART_NEEDED = False
 
-FILE = chat_rows.ChatFile("read-all")  # @text: what the button says
-READ_ALL, SURE = "Read All", "Sure?"
-ASK_FOR = 20.0  # seconds the button says "Sure?"
-NOT_BEFORE = 1.0  # a double click on "Read All" is no yes
+FILE = chat_rows.ChatFile("read-all")  # @locked: "1" while on cooldown, "0" when ready
+COOLDOWN = 20.0  # seconds the button stays locked after a click
 
 SETTINGS = define_settings(
     NAME,
@@ -266,59 +264,51 @@ def ask_all(_gid):
 
 
 button_lock = threading.Lock()
-question = {"ask": None, "since": 0.0}
+cooldown = {"until": 0.0, "seq": 0}
 
 
-def label(text):
-    if FILE.option("text", text):
+def set_locked(locked):
+    if FILE.option("locked", "1" if locked else "0"):
         FILE.write()
 
 
-def close_question(ask):
-    """Unless another question is open by now."""
+def unlock_after(seq):
     with button_lock:
-        if question["ask"] is ask:
-            question["ask"] = None
-            label(READ_ALL)
+        if cooldown["seq"] == seq:
+            cooldown["until"] = 0.0
+            set_locked(False)
 
 
-def on_button(text):
-    """text: what the button said. The first click asks, a second one within ASK_FOR is the yes."""
+def on_button():
+    """Marks all unread channels immediately and locks the button for COOLDOWN seconds."""
     with button_lock:
-        open_ask, age = question["ask"], time.monotonic() - question["since"]
-        if text == SURE:
-            if open_ask is None or age < NOT_BEFORE:
-                return None
-            question["ask"] = None
-            label(READ_ALL)
-        elif open_ask is not None:
+        now = time.monotonic()
+        if now < cooldown["until"]:
             return None
-        else:
-            ask = ask_all(None)
-            if not isinstance(ask, Ask):
-                return ask
-            question.update(ask=ask, since=time.monotonic())
-            label(SURE)
-    if text == SURE:
-        return open_ask.do()
-    end = threading.Timer(ASK_FOR, close_question, (ask,))
+        cooldown["seq"] += 1
+        seq = cooldown["seq"]
+        cooldown["until"] = now + COOLDOWN
+        set_locked(True)
+    end = threading.Timer(COOLDOWN, unlock_after, (seq,))
     end.daemon = True
     end.start()
-    return f'{ask.text} If so, click "{SURE}" within {ASK_FOR:.0f} seconds.'
+    todo = unread()
+    if not todo:
+        return "Nothing unread."
+    return read_all(todo)
 
 
 def on_command(args):
-    text = args.removeprefix("click ")
-    if text not in (READ_ALL, SURE):
+    if not (args == "click" or args.startswith("click ")):
         return
 
     def run():
-        answer = on_button(text)
+        answer = on_button()
         if answer:
             notify(answer)
 
     threading.Thread(target=user_action(run), daemon=True, name="wyzcord-read-all").start()
 
 
-label(READ_ALL)
+set_locked(False)
 ask_menu("server", NAME, "all", "Mark All Servers as Read", ask_all)
