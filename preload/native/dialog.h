@@ -332,18 +332,111 @@ static void *dl_row(const struct dl_row *r, size_t i, void *style) {
     return ADD(line, F(MIN_W, DO(OVERFLOW_HIDDEN, DO(FLEX_1, words)), 0));
 }
 
+static void *vcl_modal_row(const struct dl_row *r, void *style) {
+    uint32_t strong = dl_ink(style, 1), faint = dl_ink(style, 0);
+    if (!strcmp(r->name, "__EMPTY__")) {
+        void *box = DO(ITEMS_CENTER, DO(JUSTIFY_CENTER, ROW(NEW())));
+        uint8_t *bs = cr_node_style(&box);
+        cr_put(bs, BX_PADDING + 0, 0, ZOOMED(28));
+        cr_put(bs, BX_PADDING + 16, 0, ZOOMED(28));
+        return ADD_FIXED(box, dl_text(r->text, 120, 15, faint));
+    }
+    if (!strcmp(r->name, "__DATE__")) {
+        void *line1 = U(BG, DO(FLEX_1, NEW()), 0x2e3035ff);
+        cr_put(cr_node_style(&line1), DL_S_SIZE + 8, 0, ZOOMED(1));
+        void *line2 = U(BG, DO(FLEX_1, NEW()), 0x2e3035ff);
+        cr_put(cr_node_style(&line2), DL_S_SIZE + 8, 0, ZOOMED(1));
+        void *div = GAP(DO(ITEMS_CENTER, ROW(NEW())), ZOOMED(12));
+        uint8_t *ds = cr_node_style(&div);
+        cr_put(ds, BX_PADDING + 0, 0, ZOOMED(8));
+        cr_put(ds, BX_PADDING + 16, 0, ZOOMED(8));
+        div = ADD(div, line1);
+        div = ADD_FIXED(div, dl_text(r->text, 80, 12, faint));
+        div = ADD(div, line2);
+        return div;
+    }
+
+    // second = "HH:MM|elapsed|kind"
+    char hhmm[16] = "", elapsed[40] = "", kind[24] = "";
+    const char *p1 = strchr(r->second, '|');
+    const char *p2 = p1 ? strchr(p1 + 1, '|') : NULL;
+    if (p1) {
+        size_t n1 = (size_t)(p1 - r->second);
+        if (n1 >= sizeof hhmm) n1 = sizeof hhmm - 1;
+        memcpy(hhmm, r->second, n1);
+        if (p2) {
+            size_t n2 = (size_t)(p2 - (p1 + 1));
+            if (n2 >= sizeof elapsed) n2 = sizeof elapsed - 1;
+            memcpy(elapsed, p1 + 1, n2);
+            snprintf(kind, sizeof kind, "%s", p2 + 1);
+        } else {
+            snprintf(elapsed, sizeof elapsed, "%s", p1 + 1);
+        }
+    } else {
+        snprintf(hhmm, sizeof hhmm, "%s", r->second);
+    }
+
+    // Col 1: time + elapsed (82px centered)
+    void *tcol = GAP(DO(ITEMS_CENTER, COL(NEW())), ZOOMED(2));
+    uint8_t *ts = cr_node_style(&tcol);
+    cr_put(ts, DL_S_SIZE + 0, 0, ZOOMED(82));
+    cr_put(ts, CR_S_SHRINK, 1, 0);
+    tcol = ADD_FIXED(tcol, view_styled(ui_str(hhmm), 15, faint));
+    if (elapsed[0]) tcol = ADD_FIXED(tcol, view_styled(ui_str(elapsed), 12, 0x72767dff));
+
+    // Col 2: colored indicator (24px centered)
+    const char *sym = "•";
+    uint32_t scol = faint;
+    if (!strcmp(kind, "join")) sym = "→", scol = 0x22c55eff;
+    else if (!strcmp(kind, "leave")) sym = "←", scol = 0xef4444ff;
+    else if (!strcmp(kind, "move")) sym = "⇄", scol = 0xf59e0bff;
+    else if (!strcmp(kind, "mute") || !strcmp(kind, "deaf")) sym = "●", scol = 0xef4444ff;
+    else if (!strcmp(kind, "video") || !strcmp(kind, "stream")) sym = "●", scol = 0x5865f2ff;
+    else if (!strcmp(kind, "soundboard")) sym = "●", scol = 0xf59e0bff;
+    else if (!strcmp(kind, "activity")) sym = "●", scol = 0x3b82f6ff;
+    else if (!strcmp(kind, "activity_stop")) sym = "●", scol = 0xef4444ff;
+
+    void *icol = DO(ITEMS_CENTER, DO(JUSTIFY_CENTER, ROW(NEW())));
+    uint8_t *is = cr_node_style(&icol);
+    cr_put(is, DL_S_SIZE + 0, 0, ZOOMED(24));
+    cr_put(is, CR_S_SHRINK, 1, 0);
+    icol = ADD_FIXED(icol, view_styled(sym, 3, scol));
+
+    // Col 3: circular 34px avatar
+    void *row = GAP(DO(ITEMS_CENTER, ROW(NEW())), ZOOMED(12));
+    uint8_t *rs = cr_node_style(&row);
+    cr_put(rs, BX_PADDING + 0, 0, ZOOMED(6));
+    cr_put(rs, BX_PADDING + 8, 0, ZOOMED(8));
+    cr_put(rs, BX_PADDING + 16, 0, ZOOMED(6));
+    cr_put(rs, BX_PADDING + 24, 0, ZOOMED(8));
+    row = ADD_FIXED(row, tcol);
+    row = ADD_FIXED(row, icol);
+    if (r->picture[0]) {
+        void *face = view_picture(r->picture, 34, 1);
+        row = ADD_FIXED(row, DO(FLEX_NONE, DO(OVERFLOW_HIDDEN, F(ROUNDED, F(SIZE, face, ZOOMED(34)), ZOOMED(17)))));
+    }
+
+    // Col 4: bold display name + user ID + Portuguese detail
+    void *info = GAP(COL(NEW()), ZOOMED(1));
+    info = ADD(info, dl_text(r->name, 48, 3, strong));
+    if (r->label[0]) info = ADD(info, view_styled(ui_str(r->label), 12, 0x72767dff));
+    if (r->text[0]) info = ADD(info, dl_text(r->text, DL_ROW_CHARS, 15, faint));
+    return ADD(row, F(MIN_W, DO(OVERFLOW_HIDDEN, DO(FLEX_1, info)), 0));
+}
+
 // The rows scroll when they don't fit.
 static int dl_rows_box(uint8_t *box, const struct dl_data *d, void *style) {
+    int is_vcl = !strcmp(d->plugin, "VoiceChannelLog");
     uint8_t *s = dl_div(box);
     if (!s) return -1;
     s[BX_DISPLAY] = 1, s[BX_DIRECTION] = 1, s[BX_ALIGN] = 6;
     bx_fill(s, dl_surface(style));
-    bx_len(s, BX_SIZE, DL_ROWS_WIDTH);
+    bx_len(s, BX_SIZE, is_vcl ? 620 : DL_ROWS_WIDTH);
     cr_put(s, DL_S_MAX_SIZE, 2, 0.95f);
     cr_put(s, DL_S_MAX_SIZE + 8, 2, DL_ROWS_HEIGHT);
     bx_sides(s, BX_RADIUS, 12);
     bx_sides(s, BX_PADDING, 24);
-    bx_len(s, BX_GAP + 8, 16);
+    bx_len(s, BX_GAP + 8, is_vcl ? 12 : 16);
     void *head = dl_head(d, style);
     cr_put(cr_node_style(&head), CR_S_SHRINK, 1, 0);
     if (dl_push(box, "wyzcord-dialog-head", head, dl_clicked)) return -1;
@@ -358,8 +451,9 @@ static int dl_rows_box(uint8_t *box, const struct dl_data *d, void *style) {
     s[DL_S_OVERFLOW + 1] = 3;
     cr_put(s, CR_S_SHRINK, 1, 1);
     cr_put(s, DL_S_MIN_SIZE + 8, 0, 0);
-    void *rows = GAP(COL(NEW()), ZOOMED(16));
-    for (size_t i = 0; i < d->nrows; i++) rows = ADD(rows, dl_row(&d->row[i], i, style));
+    void *rows = GAP(COL(NEW()), ZOOMED(is_vcl ? 4 : 16));
+    for (size_t i = 0; i < d->nrows; i++)
+        rows = ADD(rows, is_vcl ? vcl_modal_row(&d->row[i], style) : dl_row(&d->row[i], i, style));
     if (dl_push(list, "wyzcord-dialog-rows", rows, dl_clicked)) return -1;
     CALL_OUT((into_any_fn)at(DIV_INTO_ANY), any, list);
     ((push_fn)at(CHILDREN_PUSH))(box + DL_DIV_CHILDREN, any);

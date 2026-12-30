@@ -295,15 +295,15 @@ def _format_detail(entry):
     kind = entry.get("kind", "")
     detail = entry.get("detail", "")
     if kind == "join":
-        return "→ Entrou no canal de voz"
+        return "Entrou no canal de voz"
     if kind == "leave":
-        return "← Saiu do canal de voz"
+        return "Saiu do canal de voz"
     if kind == "move":
         if detail.startswith("moved to ") and entry.get("newChannelId"):
-            return f"⇄ Moveu para {_resolve_channel_name(entry['newChannelId'])}"
+            return f"Moveu para {_resolve_channel_name(entry['newChannelId'])}"
         if detail.startswith("moved from ") and entry.get("oldChannelId"):
-            return f"⇄ Moveu de {_resolve_channel_name(entry['oldChannelId'])}"
-        return "⇄ Moveu de canal de voz"
+            return f"Moveu de {_resolve_channel_name(entry['oldChannelId'])}"
+        return "Moveu de canal de voz"
     if kind == "mute":
         return "Desmutado pelo servidor" if "unmuted" in detail else "Mutado pelo servidor"
     if kind == "deaf":
@@ -330,38 +330,42 @@ def open_logs_modal(channel_id=None, pid=None):
 
     with _lock:
         all_entries = list(_load_entries())
-    if target_cid:
+    if target_cid and pid:
         filtered = [
             e
             for e in all_entries
-            if str(e.get("channelId")) == target_cid and (not pid or e.get("pid") in (None, 0, pid))
+            if str(e.get("channelId")) == target_cid and int(e.get("pid") or 0) == int(pid)
         ]
-    elif pid:
-        filtered = [e for e in all_entries if e.get("pid") in (None, 0, pid)]
+    elif target_cid:
+        filtered = [e for e in all_entries if str(e.get("channelId")) == target_cid]
     else:
-        filtered = all_entries
+        filtered = []
 
-    recent = list(reversed(filtered[-80:]))
+    recent = list(reversed(filtered[-60:]))
     ch_label = _resolve_channel_name(target_cid) if target_cid else ""
     title = f"Logs de Voz: {ch_label}" if ch_label else "Logs de Voz"
-    subtitle = f"ID do canal: {target_cid}" if target_cid else f"{len(filtered)} registros"
+    subtitle = f"ID do canal: {target_cid}" if target_cid else "Você não está conectado a um canal de voz neste cliente."
 
     rows = []
     if not recent:
-        rows.append(("", "Nenhum log para exibir.", "", "Entre em um canal de voz para registrar eventos.", "", ""))
+        rows.append(("", "__EMPTY__", "", "Nenhum log para exibir.", "", ""))
     else:
+        last_date = ""
         for e in recent:
+            ts = int(e.get("ts") or 0)
+            date_s = _format_pt_date(ts) if ts else ""
+            if date_s and date_s != last_date:
+                rows.append(("", "__DATE__", "", date_s, "", ""))
+                last_date = date_s
             uid = str(e.get("userId") or "")
             name = _resolve_user_name(uid)
             if name == uid and e.get("username"):
                 name = str(e["username"])
-            ts = int(e.get("ts") or 0)
             hhmm = _format_hhmm(ts) if ts else ""
             elapsed = _format_elapsed(st.call_start_ms, ts) if ts else ""
-            date_s = _format_pt_date(ts) if ts else ""
-            second = " • ".join(p for p in (hhmm, elapsed, date_s) if p)
-            text = f"{_format_detail(e)}  (ID: {uid})"
-            rows.append((_avatar_url(uid, size=64), name, second, text, "", ""))
+            kind = str(e.get("kind") or "")
+            second = f"{hhmm}|{elapsed}|{kind}"
+            rows.append((_avatar_url(uid, size=64), name, second, _format_detail(e), "", uid))
 
     buttons = []
     if filtered:
@@ -376,7 +380,7 @@ def open_logs_modal(channel_id=None, pid=None):
         text=subtitle,
         buttons=buttons,
         rows=rows,
-        place=f"{pid}:{target_cid or 'all'}",
+        place=f"{pid}:{target_cid or 'none'}",
         pid=pid or None,
     ):
         notify(f"{title}: {len(filtered)} registros.")
@@ -385,16 +389,16 @@ def open_logs_modal(channel_id=None, pid=None):
 def _export_logs(pid, channel_id):
     with _lock:
         all_entries = list(_load_entries())
-    if channel_id:
+    if channel_id and pid:
         filtered = [
             e
             for e in all_entries
-            if str(e.get("channelId")) == str(channel_id) and (not pid or e.get("pid") in (None, 0, pid))
+            if str(e.get("channelId")) == str(channel_id) and int(e.get("pid") or 0) == int(pid)
         ]
-    elif pid:
-        filtered = [e for e in all_entries if e.get("pid") in (None, 0, pid)]
+    elif channel_id:
+        filtered = [e for e in all_entries if str(e.get("channelId")) == str(channel_id)]
     else:
-        filtered = all_entries
+        filtered = []
     if not filtered:
         notify("Nenhum log para exportar.")
         return
@@ -502,10 +506,6 @@ def _record_guild(st, g):
                 "video": bool(vs.get("self_video")),
                 "stream": bool(vs.get("self_stream")),
             }
-            if st.self_id and uid == st.self_id and vs.get("channel_id"):
-                st.my_channel = str(vs["channel_id"])
-                if not st.call_start_ms:
-                    st.call_start_ms = int(time.time() * 1000)
 
 
 EVENTS = (
