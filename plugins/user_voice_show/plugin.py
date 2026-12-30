@@ -8,7 +8,7 @@ import time
 import chat_rows
 import wyzcord_guilds
 import profile_lines
-from wyzcord_api import CDN, define_settings, known_user, user_menu, users_in
+from wyzcord_api import CDN, MESSAGE_LISTS, define_settings, known_user, top_messages, user_menu, users_in
 
 NAME = "UserVoiceShow"
 DESCRIPTION = "Shows who is in voice, and in which channel"
@@ -22,6 +22,8 @@ sections = profile_lines.Sections("voice")
 watched = {}  # user id -> True: whose profile was opened
 
 MARKS = chat_rows.ChatFile("voice-marks")
+CHAT_MARKS = chat_rows.ChatFile("voice-chat-marks")
+AUTHORS = chat_rows.ChatFile("voice-authors")
 EVERY = 0.25  # seconds between two writes: a big server has many voice events
 
 
@@ -38,15 +40,22 @@ SETTINGS = define_settings(
         "profile": {
             "type": "bool",
             "label": "Profiles",
-            "description": "Shows the voice channel in the full profile",
+            "description": "Shows the voice channel in profiles and popouts",
             "default": True,
             "on_change": lambda _value: [show(uid) for uid in list(watched)],
+        },
+        "messages": {
+            "type": "bool",
+            "label": "Messages",
+            "description": "Marks people who are in voice in chat messages",
+            "default": True,
+            "on_change": lambda _value: write_marks(),
         },
     },
 )
 
 marks_lock = threading.Lock()
-marks = {"was": None, "at": 0.0, "timer": None}
+marks = {"was": None, "was_chat": None, "at": 0.0, "timer": None}
 
 
 def write_marks():
@@ -59,14 +68,29 @@ def write_marks():
                 marks["timer"].daemon = True
                 marks["timer"].start()
             return
-        now = wyzcord_guilds.voice_marks() if SETTINGS.store.memberList else {}
-        if now == marks["was"]:
+        all_now = wyzcord_guilds.voice_marks()
+        now = dict(all_now) if SETTINGS.store.memberList else {}
+        if now:
+            for ch in wyzcord_guilds.private_channels():
+                if not isinstance(ch, dict) or ch.get("type") != 1:
+                    continue
+                recs = ch.get("recipients") or []
+                uid = str(recs[0].get("id")) if recs and isinstance(recs[0], dict) and recs[0].get("id") else None
+                cid = str(ch.get("id") or "")
+                if uid and cid and uid in now:
+                    now[cid] = now[uid]
+        now_chat = all_now if SETTINGS.store.messages else {}
+        if now == marks["was"] and now_chat == marks["was_chat"]:
             return
-        marks.update(was=now, at=time.monotonic())
+        marks.update(was=now, was_chat=now_chat, at=time.monotonic())
         MARKS.clear()
         for uid, kind in now.items():
             MARKS.set(uid, kind)
         MARKS.write()
+        CHAT_MARKS.clear()
+        for uid, kind in now_chat.items():
+            CHAT_MARKS.set(uid, kind)
+        CHAT_MARKS.write()
 
 
 def _late():
@@ -98,7 +122,7 @@ def show(uid):
     if place:
         server, cid = place
         if server is None:
-            rows = [profile_lines.item("In a call", second="Direct Messages")]
+            rows = [profile_lines.item("In a call", command=f"channel {cid}", second="Direct Messages")]
         else:
             channel = wyzcord_guilds.channel_name(cid)
             rows = [
@@ -112,7 +136,19 @@ def show(uid):
     sections.set(uid, None, profile_lines.ROWS, "In Voice", rows)
 
 
+def note_authors(node):
+    changed = False
+    for msg in top_messages(node):
+        author = msg["author"]
+        uid = str(author.get("id") or "")
+        changed |= AUTHORS.set(msg["id"], None if author.get("bot") or not uid else uid)
+    if changed:
+        AUTHORS.write()
+
+
 def on_response(req, data):
+    if req.method == "GET" and MESSAGE_LISTS.match(req.wyzcord_path):
+        note_authors(data)
     opened = profile_lines.opened(req, data)
     if opened:
         watched[opened[0]] = True
@@ -123,7 +159,9 @@ def on_response(req, data):
 
 
 def on_dispatch(event, data):
-    if event in ("READY", "READY_SUPPLEMENTAL", "GUILD_CREATE", "VOICE_STATE_UPDATE") and isinstance(data, dict):
+    if event in ("MESSAGE_CREATE", "MESSAGE_UPDATE"):
+        note_authors(data)
+    if event in ("READY", "READY_SUPPLEMENTAL", "GUILD_CREATE", "VOICE_STATE_UPDATE", "CALL_CREATE", "CALL_UPDATE", "CALL_DELETE") and isinstance(data, dict):
         remember_users(data)
         for uid in list(watched):
             if event != "VOICE_STATE_UPDATE" or uid == str(data.get("user_id")):

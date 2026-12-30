@@ -14,6 +14,9 @@ static name_render_fn orig_name_render;
 // RoleColorEverywhere's, as the hooks go in once: does this name get a colour (an Hsla)?
 static int (*name_colour)(const uint8_t *self, const uint8_t *window, void *app, float hsla[4]);
 static int (*name_colour_on)(void);
+// UserVoiceShow's: icon name ("VoiceNormal", "MicrophoneSlash", "HeadphonesSlash") for someone in voice.
+static const char *(*name_voice_icon)(uint64_t id, int place);
+static struct cr_table *uv_marks_watch;
 
 #define NAME_ID 0x88   // DisplayName: its element id's number
 enum {
@@ -331,11 +334,13 @@ static void *name_render_hook(void *out, uint8_t *self, void *window, void *cx) 
     int colour = name_colour && name_colour(self, window, cx, hsla);
     void *r = CALL_OUT(orig_name_render, out, self, window, cx);
     if (colour) colour_name(out, hsla);
-    if (!place_on(place)) return r;
-    struct devices d = devices_for(id);
+    int show_pi = place_on(place) && platforms_on() && find_icons();
+    struct devices d = show_pi ? devices_for(id) : (struct devices){0};
     int icons = 0;
     for (int k = 0; k < NDEVICES; k++) icons += d.rgba[k] != 0;
-    if (!icons || !platforms_on() || !find_icons()) return r;
+    const char *vname = name_voice_icon ? name_voice_icon(id, place) : NULL;
+    uint16_t vicon = vname ? icon_named(vname, 0xffff) : 0xffff;
+    if (!icons && vicon == 0xffff) return r;
     uint8_t *style = theme_style(cx);
     buf box, next;
     CALL_OUT((div_new_fn)at(DIV_NEW), box, (void *)(base + B->div_location));
@@ -354,6 +359,15 @@ static void *name_render_hook(void *out, uint8_t *self, void *window, void *cx) 
         CALL_OUT((icon_render_fn)at(ICON_RENDER), any, icon, style, cx);
         ((push_fn)at(CHILDREN_PUSH))(box + 0x40, any);
     }
+    if (vicon != 0xffff) {
+        static uint8_t icon[0x200] __attribute__((aligned(16)));
+        buf any;
+        memset(icon, 0, sizeof icon);
+        memset(any, 0, sizeof any);
+        make_icon(icon, vicon, 0xb5bac1ff, 2);
+        CALL_OUT((icon_render_fn)at(ICON_RENDER), any, icon, style, cx);
+        ((push_fn)at(CHILDREN_PUSH))(box + 0x40, any);
+    }
     CALL_OUT((into_any_fn)at(DIV_INTO_ANY), out, box);
     return r;
 }
@@ -365,7 +379,8 @@ typedef void *(*name_view_fn)(void *out, uint8_t *self, void *a, void *b, void *
 static name_view_fn orig_name_view;
 __attribute__((used, visibility("hidden"))) void wyzcord_name_view_seen(uint8_t *self) {
     int icons = __atomic_load_n(&platforms_file.cur, __ATOMIC_ACQUIRE) && platforms_on();
-    if (icons || (name_colour_on && name_colour_on())) *(uint32_t *)(self + 0x450) = 0;
+    if (icons || (name_voice_icon && plugin_on("UserVoiceShow")) || (name_colour_on && name_colour_on()))
+        *(uint32_t *)(self + 0x450) = 0;
 }
 #ifndef __APPLE__   // macOS: an arm64 stub calls wyzcord_name_view_seen (macos/native_mac.c)
 static void *name_view_hook(void *out, uint8_t *self, void *a, void *b, void *window, void *c) {

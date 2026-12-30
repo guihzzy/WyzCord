@@ -169,18 +169,34 @@ static void names_tick(void) {
     for (int i = 0; i < RD_MAX_VIEWS; i++) rd_redraw(i);   // wakes Phoenix
 }
 static void platforms_sync_tick(void) {
-    static const struct nf_data *last_cur;
-    static struct timespec last_mtime;
-    if (!names_app || !platforms_on()) return;
-    nf_enter();
-    const struct nf_data *cur = nf_get(&platforms_file);
-    struct timespec mtime = cur ? cur->mtime : (struct timespec){0, 0};
-    nf_leave();
-    if (!cur || (cur == last_cur && mtime.tv_sec == last_mtime.tv_sec && mtime.tv_nsec == last_mtime.tv_nsec)) return;
-    last_cur = cur;
-    last_mtime = mtime;
-    if (!place_on(PLACE_LIST) && !place_on(PLACE_MESSAGES)) return;
-    friend_rows_sync(place_on(PLACE_LIST));
+    static const struct nf_data *last_cur, *last_uv;
+    static struct timespec last_mtime, last_uv_mtime;
+    if (!names_app) return;
+    int redraw = 0;
+    if (platforms_on()) {
+        nf_enter();
+        const struct nf_data *cur = nf_get(&platforms_file);
+        struct timespec mtime = cur ? cur->mtime : (struct timespec){0, 0};
+        nf_leave();
+        if (cur && (cur != last_cur || mtime.tv_sec != last_mtime.tv_sec || mtime.tv_nsec != last_mtime.tv_nsec)) {
+            last_cur = cur;
+            last_mtime = mtime;
+            if (place_on(PLACE_LIST) || place_on(PLACE_MESSAGES)) redraw = 1;
+        }
+    }
+    if (uv_marks_watch && plugin_on("UserVoiceShow")) {
+        nf_enter();
+        const struct nf_data *cur = nf_get(&uv_marks_watch->file);
+        struct timespec mtime = cur ? cur->mtime : (struct timespec){0, 0};
+        nf_leave();
+        if (cur && (cur != last_uv || mtime.tv_sec != last_uv_mtime.tv_sec || mtime.tv_nsec != last_uv_mtime.tv_nsec)) {
+            last_uv = cur;
+            last_uv_mtime = mtime;
+            redraw = 1;
+        }
+    }
+    if (!redraw) return;
+    friend_rows_sync((platforms_on() && place_on(PLACE_LIST)) || plugin_on("UserVoiceShow"));
     ((uint32_t (*)(void *, void *))at(SYNC_THEMES))(NULL, names_app);
     ((void (*)(void *))at(REFRESH))(names_app);
     for (int i = 0; i < RD_MAX_VIEWS; i++) rd_redraw(i);
