@@ -351,7 +351,7 @@ static void *name_render_hook(void *out, uint8_t *self, void *window, void *cx) 
     int colour = name_colour && name_colour(self, window, cx, hsla);
     void *r = CALL_OUT(orig_name_render, out, self, window, cx);
     if (colour) colour_name(out, hsla);
-    int show_pi = place_on(place) && platforms_on() && find_icons();
+    int show_pi = !is_vp && place_on(place) && platforms_on() && find_icons();
     struct devices d = show_pi ? devices_for(id) : (struct devices){0};
     int icons = 0;
     for (int k = 0; k < NDEVICES; k++) icons += d.rgba[k] != 0;
